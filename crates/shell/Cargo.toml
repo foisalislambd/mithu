@@ -11,7 +11,7 @@ description = "Mithu window frame around a Servo webview"
 [dependencies]
 dpi = "0.1"
 euclid = "0.22"
-glow = "0.17"
+glow = "0.18"
 mithu-composite = { path = "../composite" }
 mithu-host = { path = "../host" }
 mithu-text = { path = "../text" }
