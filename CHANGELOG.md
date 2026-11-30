@@ -4,6 +4,10 @@ Mithu follows the first line of `VERSION.md`. Dates are the day the release is t
 
 ## Unreleased
 
+## 0.3.0
+
+The official mark is a new circular badge: a cartoon myna perched on a blue globe. Window icons, the README, new-tab and About artwork, Linux hicolor icons, Windows `.ico`, macOS `.icns`, and the Android and iOS launcher icons all use this artwork. Mithu Lite keeps an orange Lite badge on its mark.
+
 ## 0.2.3
 
 `mithu://newtab` is a Mithu home page: the mark, a search box that uses the saved search engine or opens a URL, and shortcut tiles from the pages you visit most. `mithu://settings` is a sidebar with search and cards. Profile, appearance, search engines, startup, languages, the download folder, site permissions, history clearing, and memory saver are saved and applied. Choices this build does not do yet stay saved and are marked Coming soon. History, downloads, bookmarks, and About use that same layout. Toolbar, tab, and window glyphs are Lucide 0.468.0 (ISC).

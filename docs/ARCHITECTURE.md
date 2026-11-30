@@ -53,7 +53,7 @@ Same order Chromium uses, with a much smaller implementation at each step:
 | `chrome/browser/ui/views/location_bar/location_bar_view.cc` | omnibox in shell | Text entry, suggestions from bookmarks and history, star button inside the field. |
 | `chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc` | bookmarks bar in shell | A chip per bookmark under the toolbar. Ctrl+B still opens the list. |
 | `chrome/browser/ui/color/chrome_color_id.h` | color constants in shell | Light Chrome colors: tab strip `#DEE1E6`, white toolbar, omnibox `#F1F3F4`, focus `#1A73E8`. |
-| `chrome/browser/ui` new tab | `about:mithu` | Centered wordmark, a search hint, and shortcut tiles. Not Google's new tab page. |
+| `chrome/browser/ui` new tab | `about:mithu` | Centered mark, a search hint, and shortcut tiles. Not Google's new tab page. |
 | `content/browser` navigation | `Browser` history in shell | Per-tab history, back, forward, reload. Reload bypasses the cache. |
 | `net/url_request`, `net/http/http_cache.h`, `net/spdy` | `mithu-net` | HTTP/1.1 and a one-stream HTTP/2 client, redirects, a 32-entry memory cache, and a disk cache under `MITHU_CACHE` or the temp directory. |
 | `net/cookies/cookie_store.h` | `CookieJar` in `mithu-net` | Name, value, domain, path, Secure, Max-Age, Expires, SameSite. One jar for the process. |
