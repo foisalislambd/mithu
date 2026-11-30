@@ -1,8 +1,8 @@
-//! The official Mithu mark: a myna over a blue globe with an orange ring.
+//! The official Mithu mark: a cartoon myna perched on a blue globe.
 //!
-//! `mithu-logo.png` keeps the wordmark for the new-tab page, About, and the
-//! README. `mithu-mark.png` is the same bird, globe, and ring without the
-//! wordmark, for sizes where the letters would blur.
+//! `mithu-logo.png` and `mithu-mark.png` are the same circular badge, used
+//! on the new-tab page, About, the README, and at icon sizes. Mithu Lite
+//! adds an orange Lite badge on `mithu-mark-lite.png`.
 
 use std::io::Cursor;
 use std::sync::OnceLock;

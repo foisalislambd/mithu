@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/brand/mithu-logo.png" alt="Mithu Browser: a myna over a blue globe with an orange orbit ring" width="280">
+  <img src="assets/brand/mithu-logo.png" alt="Mithu Browser: a cartoon myna perched on a blue globe" width="280">
 </p>
 
 <h1 align="center">Mithu</h1>
@@ -11,7 +11,7 @@
   <a href="https://github.com/foisalislambd/mithu/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/foisalislambd/mithu/ci.yml?branch=main&amp;label=CI"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <a href="https://github.com/foisalislambd/mithu/releases"><img alt="Platforms: Linux, macOS, Windows" src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey"></a>
-  <a href="VERSION.md"><img alt="Version 0.2.3" src="https://img.shields.io/badge/version-0.2.3-2ea44f"></a>
+  <a href="VERSION.md"><img alt="Version 0.3.0" src="https://img.shields.io/badge/version-0.3.0-2ea44f"></a>
 </p>
 
 ## Contents
@@ -59,7 +59,7 @@ Photographs 5, 6, and 7 carry a December 2022 date from the camera. The photogra
   <tr>
     <td width="33%" valign="top"><strong>One frame</strong><br>Tabs, the toolbar, the address bar, bookmarks, and the status bubble are shared by both desktop editions.</td>
     <td width="33%" valign="top"><strong>Your pages</strong><br>Settings, site settings, history, downloads, bookmarks, extensions, and the new tab live at <code>mithu://</code> and stay on this computer.</td>
-    <td width="33%" valign="top"><strong>Own mark</strong><br>A myna, a blue globe, and an orange ring. The window does not use another browser's name or logo.</td>
+    <td width="33%" valign="top"><strong>Own mark</strong><br>A cartoon myna perched on a blue globe. The window does not use another browser's name or logo.</td>
   </tr>
   <tr>
     <td valign="top"><strong>Sharp at any scale</strong><br>The frame snaps to whole pixels at 100%, 125%, 150%, and 200%.</td>
@@ -132,7 +132,7 @@ The internal pages use the same layout in light and dark.
 
 ## Download
 
-Published desktop builds are on [GitHub Releases](https://github.com/foisalislambd/mithu/releases). The newest published tag is [v0.2.2](https://github.com/foisalislambd/mithu/releases/tag/v0.2.2). This tree is 0.2.3, so the next release is published after that version reaches `main`. Each release includes `SHA256SUMS`. The sums below belong to v0.1.5 only.
+Published desktop builds are on [GitHub Releases](https://github.com/foisalislambd/mithu/releases). The newest published tag is [v0.2.2](https://github.com/foisalislambd/mithu/releases/tag/v0.2.2). This tree is 0.3.0, so the next release is published after that version reaches `main`. Each release includes `SHA256SUMS`. The sums below belong to v0.1.5 only.
 
 | Platform | Mithu | Mithu Lite |
 | --- | --- | --- |
@@ -231,7 +231,7 @@ Page text uses the Roboto files in `assets/fonts/roboto`. Toolbar icons are fill
 
 ## Releases
 
-The version is the first line of [VERSION.md](VERSION.md). Right now that line is `0.2.3`. That file is the only place to change it.
+The version is the first line of [VERSION.md](VERSION.md). Right now that line is `0.3.0`. That file is the only place to change it.
 
 `python3 tools/version.py sync` copies the line into `[workspace.package] version`, the workspace packages in `Cargo.lock`, the version badge at the top of this file, and, when those projects are in the tree, Android `versionName` / `versionCode` and iOS `CFBundleShortVersionString`, `CFBundleVersion`, `MARKETING_VERSION`, and `CURRENT_PROJECT_VERSION`. The numeric code is `major * 1000000 + minor * 1000 + patch` (0.1.7 is 1007). `python3 tools/version.py check` prints any files that still differ and exits 0. `python3 tools/version.py set 0.1.7` writes `VERSION.md` and syncs.
 
