@@ -7,7 +7,7 @@ Mithu already loads a page: URL, HTTP, HTML, CSS, DOM, Boa, layout, and paint, p
 - Window, tab strip, toolbar, per-tab history, find in page, zoom, bookmarks.
 - HTTP/1.1 and HTTPS (Rustls), redirects, chunked bodies.
 - HTML tree builder, CSS subset, block/inline/flex layout, software paint, images.
-- JavaScript on Boa: DOM, events, timers, `fetch`, modules. This stays on Boa.
+- JavaScript on Boa: DOM, events, timers, `fetch`, modules.
 
 ## This round
 
@@ -30,7 +30,7 @@ Mithu already loads a page: URL, HTTP, HTML, CSS, DOM, Boa, layout, and paint, p
 3. **Cookies, the rest of the jar.** Partitioning. `Expires` and `SameSite` are in the jar. Scripts still cannot read it, which matches `HttpOnly` being invisible to Boa.
 4. **A real renderer boundary, still optional.** The messages in `process.rs` can move to a pipe if a crash in Boa should not take down the window. Measure memory before doing it. Site isolation (`docs/process_model_and_site_isolation.md` in the Chromium tree) is not the goal for a lightweight browser.
 5. **Text and paint.** Shaping for more scripts, and a clip stack that matches overflow. Skia's `SkCanvas` is the reference for paint operations we do not have yet (shadows, gradients, filters). Stay on the CPU buffer until a page cannot be drawn without a GPU.
-6. **JavaScript, still on Boa.** More DOM (forms, `classList` is already there; add the pieces pages actually call), and a tighter event loop. Read `v8/src` when the question is how an embedder should behave. Do not replace Boa with V8.
+6. **JavaScript, on Boa for now.** More DOM (forms, `classList` is already there; add the pieces pages actually call), and a tighter event loop. Read `v8/src` when the question is how an embedder should behave.
 
 ## Explicitly out of scope until the list above moves
 
