@@ -242,12 +242,18 @@ pub enum Popup {
 
 pub struct TabPaint {
     pub title: String,
+    /// The tab's current URL (the tab-search filter matches on it).
+    pub url: String,
     pub favicon: Option<(u32, u32, Vec<u8>)>,
     /// 0 is ungrouped. 1–8 are the tab-group colors.
     pub group: u8,
     pub group_name: String,
     /// Hidden member of a collapsed group. The first tab of the group stays visible.
     pub collapsed: bool,
+    /// Pinned tabs render compact (favicon only) in the strip's pinned
+    /// region, have no close button, and drag only within that region.
+    /// Hosts keep pinned tabs as a prefix of the tab order.
+    pub pinned: bool,
 }
 
 pub struct State<'a> {
@@ -275,6 +281,17 @@ pub struct State<'a> {
     pub submenu_at: Option<usize>,
     pub submenu_labels: Vec<String>,
     pub tab_search: bool,
+    /// Tab-search filter text and the selection (an index into the
+    /// filtered list from [`tab_search_matches`]), owned by the host.
+    pub tab_search_query: String,
+    pub tab_search_sel: Option<usize>,
+    /// Scroll offset (DIP) of the unpinned tab region when the strip
+    /// overflows; the layout quantizes and clamps it (see
+    /// [`max_tab_scroll`]). Owned by the host, like `tab_drag`.
+    pub tab_scroll: f32,
+    /// The host window is maximized: the middle caption button draws
+    /// the Restore glyph instead of Maximize.
+    pub maximized: bool,
     pub extensions: bool,
     pub profile: bool,
     /// Downloads in record order (oldest first), as stored. The toolbar
@@ -814,7 +831,7 @@ impl TabDrag {
     /// the grab offset from the strip's current layout. `None` when the tab
     /// has no visible geometry (a collapsed group member, or out of range).
     pub fn begin(state: &State<'_>, tab: usize, pointer_x: f32) -> Option<TabDrag> {
-        let (tabs, _, _) = tab_layout(state.width, &state.tabs, state.scale);
+        let tabs = tab_layout(state.width, &state.tabs, state.scale, state.tab_scroll).tabs;
         let geom = tabs.get(tab)?;
         if geom.view.w <= 0.0 {
             return None;
@@ -841,17 +858,16 @@ impl TabDrag {
     /// its index in the final order: the host applies it as
     /// `let tab = tabs.remove(from); tabs.insert(to, tab)`.
     pub fn target_index(&self, state: &State<'_>) -> usize {
-        let (tabs, _, _) = tab_layout(state.width, &state.tabs, state.scale);
+        let tabs = tab_layout(state.width, &state.tabs, state.scale, state.tab_scroll).tabs;
         let Some(geom) = tabs.get(self.tab) else { return self.tab };
         if geom.view.w <= 0.0 {
             return self.tab;
         }
-        let visible: Vec<usize> = (0..tabs.len()).filter(|&index| tabs[index].view.w > 0.0).collect();
-        let others: Vec<usize> = visible.iter().copied().filter(|&index| index != self.tab).collect();
+        let Some((region, others)) = drag_region(state, &tabs, self.tab) else { return self.tab };
         if others.is_empty() {
             return self.tab;
         }
-        let rank = drag_rank(self, &tabs, &visible, &others);
+        let rank = drag_rank(self, &tabs, &region, &others);
         if rank < others.len() {
             let anchor = others[rank];
             // Insert immediately before `anchor` in the post-removal order.
@@ -875,18 +891,51 @@ impl TabDrag {
     }
 }
 
-/// How many of the remaining tabs the dragged tab has passed: with the
-/// dragged tab lifted out, the others occupy consecutive "closed rank"
-/// slots from the first slot; the rank counts their centers that lie left
-/// of the dragged tab's center.
-fn drag_rank(drag: &TabDrag, tabs: &[TabGeom], visible: &[usize], others: &[usize]) -> usize {
+/// The dragged tab's drag region: the visible tabs sharing its
+/// pinned state, in spatial order, split as (region, others). A drag
+/// never crosses the pinned/unpinned boundary — Chromium keeps the
+/// two regions separate, and dropping across it changes nothing (the
+/// pinned state itself never changes by dragging).
+fn drag_region(state: &State<'_>, tabs: &[TabGeom], dragged: usize) -> Option<(Vec<usize>, Vec<usize>)> {
+    let pinned = state.tabs.get(dragged)?.pinned;
+    let region: Vec<usize> = (0..tabs.len())
+        .filter(|&index| {
+            tabs[index].view.w > 0.0 && state.tabs.get(index).is_some_and(|tab| tab.pinned == pinned)
+        })
+        .collect();
+    if !region.contains(&dragged) {
+        return None;
+    }
+    let others: Vec<usize> = region.iter().copied().filter(|&index| index != dragged).collect();
+    Some((region, others))
+}
+
+/// Left edges of the region's slots with the dragged tab lifted out:
+/// consecutive from the region's first slot, each slot advancing by
+/// its own tab's step (pinned and unpinned widths differ, so the
+/// steps are per-tab, not uniform).
+fn closed_positions(tabs: &[TabGeom], region: &[usize], others: &[usize]) -> Vec<f32> {
+    let origin = tabs[region[0]].view.x;
+    let mut out = Vec::with_capacity(others.len());
+    let mut x = origin;
+    for &index in others {
+        out.push(x);
+        x += tabs[index].step;
+    }
+    out
+}
+
+/// How many of the remaining tabs the dragged tab has passed: with
+/// the dragged tab lifted out, the others occupy consecutive
+/// "closed rank" slots from the region's first slot; the rank counts
+/// their centers that lie left of the dragged tab's center.
+fn drag_rank(drag: &TabDrag, tabs: &[TabGeom], region: &[usize], others: &[usize]) -> usize {
     let geom = &tabs[drag.tab];
-    let step = slot_step(tabs, visible);
-    let origin = tabs[visible[0]].view.x;
-    let center = drag_view_x(drag, tabs, visible) + geom.view.w / 2.0;
+    let closed = closed_positions(tabs, region, others);
+    let center = drag_view_x(drag, tabs, region) + geom.view.w / 2.0;
     let mut rank = 0;
-    for slot in 0..others.len() {
-        if origin + slot as f32 * step + geom.view.w / 2.0 < center {
+    for (slot, &index) in others.iter().enumerate() {
+        if closed[slot] + tabs[index].view.w / 2.0 < center {
             rank += 1;
         } else {
             break;
@@ -895,22 +944,14 @@ fn drag_rank(drag: &TabDrag, tabs: &[TabGeom], visible: &[usize], others: &[usiz
     rank
 }
 
-/// Distance between the left edges of consecutive visible tab views.
-fn slot_step(tabs: &[TabGeom], visible: &[usize]) -> f32 {
-    if visible.len() < 2 {
-        return 0.0;
-    }
-    tabs[visible[1]].view.x - tabs[visible[0]].view.x
-}
-
-/// The dragged tab's left edge, clamped so the tab stays inside the strip's
-/// slot range.
-fn drag_view_x(drag: &TabDrag, tabs: &[TabGeom], visible: &[usize]) -> f32 {
-    let Some(&first) = visible.first() else { return drag.view_x() };
-    let Some(&last) = visible.last() else { return drag.view_x() };
+/// The dragged tab's left edge, clamped so the tab stays inside its
+/// own region's slot range (the pinned/unpinned wall).
+fn drag_view_x(drag: &TabDrag, tabs: &[TabGeom], region: &[usize]) -> f32 {
+    let Some(&first) = region.first() else { return drag.view_x() };
+    let Some(&last) = region.last() else { return drag.view_x() };
     let lo = tabs[first].view.x;
-    let hi = tabs[last].view.x;
-    drag.view_x().clamp(lo, hi)
+    let hi = tabs[last].view.x + tabs[last].view.w - tabs[drag.tab].view.w;
+    drag.view_x().clamp(lo, hi.max(lo))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -923,6 +964,8 @@ pub enum Hit {
     CloseTab(usize),
     NewTab,
     TabSearch,
+    /// Scroll the overflowing tab strip by whole tab steps (-1/+1).
+    TabScroll(i8),
     Back,
     Forward,
     Reload,
@@ -983,6 +1026,29 @@ struct TabGeom {
     favicon: Rect,
     title_left: f32,
     title_right: f32,
+    /// Device-pixel distance to the next visible tab's left edge (its
+    /// width minus the overlap). Drag slot math walks these per-tab
+    /// steps because pinned and unpinned tabs differ in width.
+    step: f32,
+}
+
+/// Everything the strip layout computes: tab geometry plus the strip
+/// buttons and, when the unpinned region overflows, the scroll state.
+struct StripGeom {
+    tabs: Vec<TabGeom>,
+    plus: Rect,
+    search: Rect,
+    /// [left, right] scroll buttons; zero rects unless overflowing.
+    scroll_btns: [Rect; 2],
+    /// Largest useful scroll offset (DIP); 0 unless overflowing.
+    max_scroll: f32,
+    /// The scroll offset (DIP) actually applied: the requested value
+    /// clamped to `max_scroll` and quantized to whole tab steps.
+    applied_scroll: f32,
+    /// Viewport in DIP view coordinates the unpinned tabs scroll
+    /// within; meaningful only when `max_scroll > 0`.
+    view_left: f32,
+    view_right: f32,
 }
 
 struct Tools {
@@ -1060,7 +1126,7 @@ pub fn paint(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
         paint_suggestions(pixels, width, height, state, tools.address);
     }
     if state.tab_search {
-        let (_, _, search) = tab_layout(state.width, &state.tabs, state.scale);
+        let search = tab_layout(state.width, &state.tabs, state.scale, state.tab_scroll).search;
         paint_tab_search(pixels, width, height, state, search);
     }
     if state.extensions {
@@ -1114,43 +1180,44 @@ fn shift_geom(geom: &mut TabGeom, dx: f32) {
 /// tabs close ranks around the insertion slot (the dragged tab's target
 /// rank) and the dragged tab itself follows the pointer, clamped to the
 /// strip's slot range.
-fn strip_layout(state: &State<'_>) -> (Vec<TabGeom>, Rect, Rect) {
-    let (mut tabs, plus, search) = tab_layout(state.width, &state.tabs, state.scale);
+fn strip_layout(state: &State<'_>) -> StripGeom {
+    let mut geom = tab_layout(state.width, &state.tabs, state.scale, state.tab_scroll);
     let Some(drag) = state.tab_drag.filter(|drag| drag.active) else {
-        return (tabs, plus, search);
+        return geom;
     };
-    let Some(geom) = tabs.get(drag.tab) else { return (tabs, plus, search) };
-    if geom.view.w <= 0.0 {
-        return (tabs, plus, search);
+    let Some(tab_geom) = geom.tabs.get(drag.tab) else { return geom };
+    if tab_geom.view.w <= 0.0 {
+        return geom;
     }
-    let visible: Vec<usize> = (0..tabs.len()).filter(|&index| tabs[index].view.w > 0.0).collect();
-    let others: Vec<usize> = visible.iter().copied().filter(|&index| index != drag.tab).collect();
+    let Some((region, others)) = drag_region(state, &geom.tabs, drag.tab) else { return geom };
     if others.is_empty() {
-        return (tabs, plus, search);
+        return geom;
     }
-    let step = slot_step(&tabs, &visible);
-    let origin = tabs[visible[0]].view.x;
-    let rank = drag_rank(&drag, &tabs, &visible, &others);
-    // Final visible order: the others in order, the dragged tab at `rank`.
-    // Each visible tab paints at its final-order slot; the dragged tab
-    // paints under the pointer instead.
+    let rank = drag_rank(&drag, &geom.tabs, &region, &others);
+    // Final slot order within the region: the others in order, the
+    // dragged tab inserted at `rank`. Each tab shifts to its final
+    // slot; the dragged tab paints under the pointer instead.
     let mut order: Vec<usize> = others.clone();
     order.insert(rank, drag.tab);
-    for (slot, &index) in order.iter().enumerate() {
-        let dx = if index == drag.tab {
-            drag_view_x(&drag, &tabs, &visible) - tabs[index].view.x
-        } else {
-            origin + slot as f32 * step - tabs[index].view.x
-        };
-        shift_geom(&mut tabs[index], dx);
+    let origin = geom.tabs[region[0]].view.x;
+    let dragged_x = drag_view_x(&drag, &geom.tabs, &region);
+    let mut x = origin;
+    for &index in &order {
+        let step = geom.tabs[index].step;
+        let target = if index == drag.tab { dragged_x } else { x };
+        let dx = target - geom.tabs[index].view.x;
+        shift_geom(&mut geom.tabs[index], dx);
+        x += step;
     }
-    (tabs, plus, search)
+    geom
 }
 
 fn paint_tab_strip(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     let p = pal();
-    let (tabs, plus, search) = strip_layout(state);
-    let hovered_tab = tab_under(state.active, state.pointer, &tabs);
+    let geom = strip_layout(state);
+    let tabs: &[TabGeom] = &geom.tabs;
+    let (plus, search) = (geom.plus, geom.search);
+    let hovered_tab = tab_under(state.active, state.pointer, tabs);
 
     // Tab search sits at the leading edge of the strip (Windows/Linux layout).
     strip_button(pixels, width, height, state, search, Kind::TabSearch, dip(TOOLBAR_ICON));
@@ -1195,7 +1262,52 @@ fn paint_tab_strip(pixels: &mut [u32], width: u32, height: u32, state: &State<'_
         }
     }
 
+    if geom.max_scroll > 0.0 {
+        // A partially visible tab paints past the viewport's right
+        // edge; cover that zone with the frame colour, then draw the
+        // scroll buttons on top (the plus button follows as usual).
+        let cover = Rect {
+            x: snap(geom.view_right, state.scale),
+            y: 0.0,
+            w: (state.width - snap(geom.view_right, state.scale)).max(0.0),
+            h: dip(TAB_H),
+        };
+        fill_rect(pixels, width, height, cover.x, cover.y, cover.w, cover.h, p.frame);
+        paint_scroll_button(pixels, width, height, state, geom.scroll_btns[0], Dir::Left, geom.applied_scroll > 0.0);
+        paint_scroll_button(
+            pixels,
+            width,
+            height,
+            state,
+            geom.scroll_btns[1],
+            Dir::Right,
+            geom.applied_scroll < geom.max_scroll,
+        );
+    }
+
     strip_button(pixels, width, height, state, plus, Kind::Plus, dip(FAVICON));
+}
+
+/// A tab-strip scroll button, shown only while the strip overflows:
+/// a chevron with the strip buttons' hover ink, greyed at the end of
+/// the scroll range.
+fn paint_scroll_button(
+    pixels: &mut [u32],
+    width: u32,
+    height: u32,
+    state: &State<'_>,
+    rect: Rect,
+    dir: Dir,
+    enabled: bool,
+) {
+    let p = pal();
+    if enabled && rect.contains(state.pointer.0, state.pointer.1) {
+        let (ink, alpha) = if state.pressed { p.ink_pressed } else { p.ink };
+        let (cx, cy) = rect.center();
+        fill_circle_alpha(pixels, width, height, cx, cy, rect.w / 2.0, ink, alpha);
+    }
+    let color = if enabled { p.text } else { p.disabled };
+    chevron(pixels, width, height, rect, dir, color);
 }
 
 /// The New Tab page carries no favicon in Chrome's tab strip.
@@ -1591,12 +1703,14 @@ pub fn hit(state: &State<'_>, x: f32, y: f32) -> Hit {
         }
     }
     if state.tab_search {
-        let (_, _, search) = tab_layout(state.width, &state.tabs, state.scale);
+        let search = tab_layout(state.width, &state.tabs, state.scale, state.tab_scroll).search;
         let rect = tab_search_rect(state, search);
         if rect.contains(x, y) {
-            let index = ((y - rect.y - dip(8.0)) / dip(MENU_ROW)).floor() as isize;
-            if index >= 0 && (index as usize) < state.tabs.len() {
-                return Hit::Tab(index as usize);
+            // Rows index the filtered list, not the tab order.
+            let matches = tab_search_matches(&state.tabs, &state.tab_search_query);
+            let pos = ((y - rect.y - dip(TAB_SEARCH_ROWS_Y)) / dip(MENU_ROW)).floor() as isize;
+            if pos >= 0 && (pos as usize) < matches.len() {
+                return Hit::Tab(matches[pos as usize]);
             }
             return Hit::Panel;
         }
@@ -1692,14 +1806,21 @@ pub fn hit(state: &State<'_>, x: f32, y: f32) -> Hit {
         if let Some(caption) = caption_at(state.width, x, state.scale) {
             return caption;
         }
-        let (tabs, plus, search) = tab_layout(state.width, &state.tabs, state.scale);
+        let geom = tab_layout(state.width, &state.tabs, state.scale, state.tab_scroll);
+        let (tabs, plus, search) = (&geom.tabs, geom.plus, geom.search);
         if plus.contains(x, y) {
             return Hit::NewTab;
         }
         if search.contains(x, y) {
             return Hit::TabSearch;
         }
-        let Some(index) = tab_under(state.active, (x, y), &tabs) else {
+        if geom.scroll_btns[0].contains(x, y) {
+            return Hit::TabScroll(-1);
+        }
+        if geom.scroll_btns[1].contains(x, y) {
+            return Hit::TabScroll(1);
+        }
+        let Some(index) = tab_under(state.active, (x, y), tabs) else {
             return Hit::Drag;
         };
         let geom = &tabs[index];
@@ -1784,8 +1905,13 @@ pub fn hit_with_button(state: &State<'_>, x: f32, y: f32, button: PointerButton)
     }
     begin_paint(state);
     if y < dip(TAB_H) {
-        let (tabs, _, _) = tab_layout(state.width, &state.tabs, state.scale);
+        let tabs = tab_layout(state.width, &state.tabs, state.scale, state.tab_scroll).tabs;
         if let Some(index) = tab_under(state.active, (x, y), &tabs) {
+            // Middle-clicking a pinned tab does nothing (Chromium):
+            // pinned tabs have no close affordance at all.
+            if state.tabs.get(index).is_some_and(|tab| tab.pinned) {
+                return Hit::None;
+            }
             return Hit::CloseTab(index);
         }
         return Hit::None;
@@ -1825,6 +1951,10 @@ fn shallow<'a>(state: &State<'a>) -> State<'a> {
         submenu_at: None,
         submenu_labels: Vec::new(),
         tab_search: false,
+        tab_search_query: String::new(),
+        tab_search_sel: None,
+        tab_scroll: 0.0,
+        maximized: false,
         extensions: false,
         profile: false,
         downloads: Vec::new(),
@@ -1888,37 +2018,47 @@ fn group_head(tabs: &[TabPaint], index: usize) -> bool {
     tabs.iter().take(index).all(|other| other.group != tab.group || other.collapsed)
 }
 
+/// Smallest tab view width (DIP): the shrink floor. Below it the
+/// strip scrolls instead of shrinking further (Chromium's behaviour).
+const TAB_MIN_W: f32 = TAB_OVERLAP + 22.0;
+/// Horizontal space a scroll button takes at one end of the
+/// overflowing unpinned region: the button plus its gap.
+const SCROLL_ZONE: f32 = STRIP_BUTTON + 4.0;
+
 /// Leading x of the first tab view, after the tab-search button.
 const TABS_LEFT: f32 = 8.0 + STRIP_BUTTON + 6.0 - TAB_EXTENSION;
 /// Space kept after the new-tab button: a drag handle plus the captions.
 const STRIP_TRAILING: f32 = 8.0 + STRIP_BUTTON + 24.0 + CAPTION_W * 3.0;
 
-fn tab_layout(width_px: f32, tabs_in: &[TabPaint], scale: f32) -> (Vec<TabGeom>, Rect, Rect) {
+fn tab_layout(width_px: f32, tabs_in: &[TabPaint], scale: f32, scroll: f32) -> StripGeom {
     let scale = unit(scale);
     let width = width_px / scale;
     let count = tabs_in.len().max(1);
-    let shown = tabs_in.iter().filter(|tab| !tab.collapsed).count().max(1);
-    let available = (width - TABS_LEFT - STRIP_TRAILING).max(TAB_OVERLAP + 40.0);
-    // n * (w - overlap) + overlap must fit the available width.
-    let ideal = (available - TAB_OVERLAP) / shown as f32 + TAB_OVERLAP;
-    let tab_w = ideal.clamp(TAB_OVERLAP + 22.0, TAB_STANDARD_W);
-    let mut tabs = Vec::with_capacity(count);
-    let mut x = TABS_LEFT;
-    let source: Vec<(bool, bool)> = if tabs_in.is_empty() {
-        vec![(false, false)]
-    } else {
-        tabs_in.iter().map(|tab| (tab.collapsed, is_new_tab_page(tab))).collect()
-    };
     let zero = |x: f32| Rect { x: snap(x, scale), y: 0.0, w: 0.0, h: 0.0 };
     let top = TAB_STRIP_PADDING;
     let center = TAB_STRIP_PADDING + TAB_HIGHLIGHT_H / 2.0;
     let half_gap = (2.0 * SEPARATOR_MARGIN + SEPARATOR_W) / 2.0;
-    let mut last_body_right = x + TAB_EXTENSION;
-    for (collapsed, no_icon) in source {
-        if collapsed {
-            tabs.push(TabGeom { view: zero(x), rect: zero(x), close: zero(x), favicon: zero(x), title_left: 0.0, title_right: 0.0 });
-            continue;
+    // Spatial order: the pinned region first (hosts keep pinned tabs as
+    // a prefix of the tab order), then the unpinned tabs. Collapsed
+    // group members get no geometry, as before.
+    let phantom = tabs_in.is_empty();
+    let mut order: Vec<usize> = Vec::with_capacity(count);
+    if phantom {
+        order.push(0);
+    } else {
+        for pinned in [true, false] {
+            for (index, tab) in tabs_in.iter().enumerate() {
+                if tab.pinned == pinned && !tab.collapsed {
+                    order.push(index);
+                }
+            }
         }
+    }
+    let pinned_count = order.iter().filter(|&&index| !phantom && tabs_in[index].pinned).count();
+    let unpinned: Vec<usize> = order[pinned_count..].to_vec();
+    // Geometry per tab, filled in spatial order then stored by index.
+    let mut placed: Vec<(usize, TabGeom)> = Vec::with_capacity(count);
+    let mut fill = |index: usize, x: f32, tab_w: f32, no_icon: bool| {
         let view = box_px(x, 0.0, tab_w, TAB_H, scale);
         let rect = box_px(x + TAB_EXTENSION - half_gap, top, tab_w - 2.0 * TAB_EXTENSION + 2.0 * half_gap, TAB_H - top, scale);
         let inner_l = x + TAB_EXTENSION + TAB_H_PADDING;
@@ -1940,14 +2080,162 @@ fn tab_layout(width_px: f32, tabs_in: &[TabPaint], scale: f32) -> (Vec<TabGeom>,
         } else {
             snap(inner_r, scale)
         };
-        tabs.push(TabGeom { view, rect, close, favicon, title_left, title_right });
-        last_body_right = x + tab_w - TAB_EXTENSION;
-        x += tab_w - TAB_OVERLAP;
+        placed.push((index, TabGeom { view, rect, close, favicon, title_left, title_right, step: 0.0 }));
+    };
+    let no_icon = |index: usize| !phantom && is_new_tab_page(&tabs_in[index]);
+    let mut x = TABS_LEFT;
+    let mut last_body_right = x + TAB_EXTENSION;
+    // Pinned region: favicon-only tabs at the minimum width. At 40 DIP
+    // the standard fill centres the favicon and yields no close button
+    // and no title, exactly Chromium's pinned rendering.
+    for &index in &order[..pinned_count] {
+        fill(index, x, TAB_MIN_W, no_icon(index));
+        last_body_right = x + TAB_MIN_W - TAB_EXTENSION;
+        x += TAB_MIN_W - TAB_OVERLAP;
     }
+    let ux0 = x;
+    // Unpinned region: shrink-to-fit down to the minimum width, then
+    // scroll (Chromium switches to a scrolling strip at the same floor).
+    let shown = unpinned.len().max(1);
+    let available = (width - ux0 - STRIP_TRAILING).max(TAB_MIN_W);
+    let ideal = (available - TAB_OVERLAP) / shown as f32 + TAB_OVERLAP;
+    let overflow = !unpinned.is_empty() && ideal < TAB_MIN_W;
+    let tab_w = if overflow { TAB_MIN_W } else { ideal.clamp(TAB_MIN_W, TAB_STANDARD_W) };
+    let step_dip = tab_w - TAB_OVERLAP;
     let button_y = TAB_STRIP_PADDING + (TAB_HIGHLIGHT_H - STRIP_BUTTON) / 2.0;
-    let plus = box_px(last_body_right + 8.0, button_y, STRIP_BUTTON, STRIP_BUTTON, scale);
+    let mut scroll_btns = [zero(0.0), zero(0.0)];
+    let mut max_scroll = 0.0;
+    let mut applied_scroll = 0.0;
+    let mut view_left = ux0;
+    let mut view_right = width;
+    let mut plus_x = last_body_right + 8.0;
+    if overflow {
+        // Scroll buttons flank the unpinned region; the plus button
+        // takes its fully-scrolled position against the captions.
+        view_left = ux0 + SCROLL_ZONE;
+        plus_x = width - STRIP_TRAILING + 8.0;
+        view_right = plus_x - SCROLL_ZONE - 4.0 + TAB_EXTENSION;
+        let content = unpinned.len() as f32 * step_dip + TAB_OVERLAP;
+        let viewport = view_right - view_left;
+        max_scroll = ((content - viewport) / step_dip).ceil().max(0.0) * step_dip;
+        let steps = (scroll / step_dip).round().clamp(0.0, max_scroll / step_dip);
+        applied_scroll = steps * step_dip;
+        scroll_btns = [
+            box_px(ux0 + 2.0, button_y, STRIP_BUTTON, STRIP_BUTTON, scale),
+            box_px(plus_x - SCROLL_ZONE, button_y, STRIP_BUTTON, STRIP_BUTTON, scale),
+        ];
+    }
+    let first_x = if overflow { view_left } else { ux0 };
+    let mut ux = first_x - applied_scroll;
+    for &index in &unpinned {
+        fill(index, ux, tab_w, no_icon(index));
+        last_body_right = ux + tab_w - TAB_EXTENSION;
+        ux += step_dip;
+    }
+    if !overflow {
+        plus_x = last_body_right + 8.0;
+    }
+    // Slot steps in device pixels, from the placed positions; the
+    // spatially last visible tab's step is its width minus the overlap.
+    for pair in 0..placed.len() {
+        let step = if pair + 1 < placed.len() {
+            placed[pair + 1].1.view.x - placed[pair].1.view.x
+        } else {
+            (placed[pair].1.view.w - snap(TAB_OVERLAP, scale)).max(0.0)
+        };
+        placed[pair].1.step = step;
+    }
+    if overflow {
+        // Tabs whose body lies wholly outside the viewport get no
+        // geometry; a partially visible tab keeps its view (the strip
+        // painter covers the button zone) but its hit rect is clipped
+        // to the viewport.
+        let body_l = view_left + TAB_EXTENSION;
+        let body_r = view_right - TAB_EXTENSION;
+        let clip_r = snap(view_right, scale);
+        for (index, geom) in &mut placed {
+            if !unpinned.contains(index) {
+                continue;
+            }
+            let gx = geom.view.x / scale;
+            if gx + TAB_MIN_W - TAB_EXTENSION <= body_l || gx + TAB_EXTENSION >= body_r {
+                let at = geom.view.x;
+                *geom = TabGeom { view: zero(at / scale), rect: zero(at / scale), close: zero(at / scale), favicon: zero(at / scale), title_left: 0.0, title_right: 0.0, step: geom.step };
+            } else if geom.rect.right() > clip_r {
+                geom.rect.w = (clip_r - geom.rect.x).max(0.0);
+            }
+        }
+    }
+    let mut tabs: Vec<TabGeom> = (0..count)
+        .map(|_| TabGeom { view: zero(TABS_LEFT), rect: zero(TABS_LEFT), close: zero(TABS_LEFT), favicon: zero(TABS_LEFT), title_left: 0.0, title_right: 0.0, step: 0.0 })
+        .collect();
+    for (index, geom) in placed {
+        tabs[index] = geom;
+    }
+    if !phantom {
+        for (index, tab) in tabs_in.iter().enumerate() {
+            if tab.collapsed {
+                tabs[index] = TabGeom { view: zero(TABS_LEFT), rect: zero(TABS_LEFT), close: zero(TABS_LEFT), favicon: zero(TABS_LEFT), title_left: 0.0, title_right: 0.0, step: 0.0 };
+            }
+        }
+    }
+    let plus = box_px(plus_x, button_y, STRIP_BUTTON, STRIP_BUTTON, scale);
     let search = box_px(8.0, button_y, STRIP_BUTTON, STRIP_BUTTON, scale);
-    (tabs, plus, search)
+    StripGeom { tabs, plus, search, scroll_btns, max_scroll, applied_scroll, view_left, view_right }
+}
+
+/// The largest scroll offset (DIP) the strip can use for this state:
+/// zero unless the unpinned region overflows.
+pub fn max_tab_scroll(state: &State<'_>) -> f32 {
+    tab_layout(state.width, &state.tabs, state.scale, state.tab_scroll).max_scroll
+}
+
+/// Clamp a candidate scroll offset (DIP) to the strip's useful range.
+pub fn clamp_tab_scroll(state: &State<'_>, offset: f32) -> f32 {
+    offset.clamp(0.0, max_tab_scroll(state))
+}
+
+/// The scroll offset (DIP) nearest the state's current one that leaves
+/// the active tab fully visible in an overflowing strip. Hosts apply
+/// it after activation changes so keyboard tab switches scroll the
+/// strip, as in Chromium. Returns the applied offset unchanged when
+/// the active tab is pinned, hidden, or already visible.
+pub fn tab_scroll_to_visible(state: &State<'_>) -> f32 {
+    let geom = tab_layout(state.width, &state.tabs, state.scale, state.tab_scroll);
+    if geom.max_scroll <= 0.0 {
+        return 0.0;
+    }
+    let Some(tab) = state.tabs.get(state.active) else { return geom.applied_scroll };
+    if tab.pinned || tab.collapsed {
+        return geom.applied_scroll;
+    }
+    // The active tab's unscrolled view position: in an overflowing
+    // strip every unpinned tab sits at the minimum width, so it is
+    // the viewport's left edge plus one step per unpinned tab before
+    // it. (Reading it from a layout will not work: the layout zeroes
+    // tabs that are scrolled out of view.)
+    let step = TAB_MIN_W - TAB_OVERLAP;
+    let rank = state
+        .tabs
+        .iter()
+        .take(state.active + 1)
+        .filter(|tab| !tab.collapsed && !tab.pinned)
+        .count()
+        - 1;
+    let x0 = geom.view_left + rank as f32 * step;
+    let body_left = x0 + TAB_EXTENSION;
+    let body_right = x0 + TAB_MIN_W - TAB_EXTENSION;
+    let lo = (body_right - (geom.view_right - TAB_EXTENSION)).max(0.0);
+    let hi = (body_left - geom.view_left - TAB_EXTENSION).max(lo);
+    let target = geom.applied_scroll.clamp(lo, hi);
+    let mut quantized = (target / step).round() * step;
+    if quantized < lo {
+        quantized = (lo / step).ceil() * step;
+    }
+    if quantized > hi {
+        quantized = (hi / step).floor() * step;
+    }
+    quantized.clamp(0.0, geom.max_scroll)
 }
 
 fn toolbar(width_px: f32, scale: f32, show_home: bool, show_downloads: bool) -> Tools {
@@ -2029,9 +2317,12 @@ fn paint_captions(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>
     let p = pal();
     let caption = dip(CAPTION_W);
     let cap_h = dip(TAB_STRIP_PADDING + TAB_HIGHLIGHT_H);
+    // A maximized window's middle button restores: it draws the
+    // Restore glyph (two overlapping windows) instead of Maximize.
+    let middle = if state.maximized { Kind::Restore } else { Kind::Maximize };
     let specs = [
         (state.width - caption * 3.0, Kind::Minimize, Hit::Minimize),
-        (state.width - caption * 2.0, Kind::Maximize, Hit::Maximize),
+        (state.width - caption * 2.0, middle, Hit::Maximize),
         (state.width - caption, Kind::Close, Hit::Close),
     ];
     for (x, kind, which) in specs {
@@ -2066,7 +2357,8 @@ fn paint_tooltips(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>
     if state.menu.is_some() || state.pressed {
         return;
     }
-    let (_, plus, search) = tab_layout(state.width, &state.tabs, state.scale);
+    let strip = tab_layout(state.width, &state.tabs, state.scale, state.tab_scroll);
+    let (plus, search) = (strip.plus, strip.search);
     let reload_tip = if state.loading { "Stop loading this page" } else { "Reload this page" };
     let tips = [
         (plus, "New tab", true),
@@ -2177,6 +2469,7 @@ fn paint_find(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
 enum Dir {
     Up,
     Down,
+    Left,
     Right,
 }
 
@@ -2199,6 +2492,11 @@ fn chevron(pixels: &mut [u32], width: u32, height: u32, cell: Rect, dir: Dir, co
             b.move_to(cx - s / 2.0, cy - s);
             b.line_to(cx + s / 2.0, cy);
             b.line_to(cx - s / 2.0, cy + s);
+        }
+        Dir::Left => {
+            b.move_to(cx + s / 2.0, cy - s);
+            b.line_to(cx - s / 2.0, cy);
+            b.line_to(cx + s / 2.0, cy + s);
         }
     }
     stroke_path(pixels, width, height, b, dip(1.5).max(1.0), color);
@@ -2357,20 +2655,114 @@ fn paint_suggestions(
         }
     }
 }
+/// Vertical offset (DIP) of the first result row inside the
+/// tab-search panel: top padding, the filter field, and a gap.
+const TAB_SEARCH_ROWS_Y: f32 = 48.0;
+
+/// The tabs the tab-search panel lists for `query`: indices into
+/// `tabs`, in tab order, whose title or URL contains the query
+/// (case-insensitive substring). An empty query lists every tab.
+pub fn tab_search_matches(tabs: &[TabPaint], query: &str) -> Vec<usize> {
+    let needle = query.trim().to_lowercase();
+    tabs.iter()
+        .enumerate()
+        .filter(|(_, tab)| {
+            needle.is_empty()
+                || tab.title.to_lowercase().contains(&needle)
+                || tab.url.to_lowercase().contains(&needle)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
 fn tab_search_rect(state: &State<'_>, anchor: Rect) -> Rect {
     let w = dip(320.0);
-    let h = dip(16.0) + state.tabs.len().max(1) as f32 * dip(MENU_ROW);
+    let rows = tab_search_matches(&state.tabs, &state.tab_search_query).len().max(1);
+    let h = dip(TAB_SEARCH_ROWS_Y) + rows as f32 * dip(MENU_ROW) + dip(8.0);
     Rect { x: anchor.x.min(state.width - w - dip(8.0)).max(dip(8.0)), y: anchor.bottom() + dip(6.0), w, h }
+}
+
+/// The filter field at the panel's top: the single geometry source
+/// for painting and hit testing (the find bar's pattern).
+fn tab_search_input_rect(state: &State<'_>, anchor: Rect) -> Rect {
+    let panel = tab_search_rect(state, anchor);
+    Rect { x: panel.x + dip(12.0), y: panel.y + dip(8.0), w: panel.w - dip(24.0), h: dip(32.0) }
+}
+
+/// The rect of result row `pos` (an index into the filtered list).
+fn tab_search_row_rect(state: &State<'_>, anchor: Rect, pos: usize) -> Rect {
+    let panel = tab_search_rect(state, anchor);
+    Rect { x: panel.x, y: panel.y + dip(TAB_SEARCH_ROWS_Y) + pos as f32 * dip(MENU_ROW), w: panel.w, h: dip(MENU_ROW) }
 }
 
 fn paint_tab_search(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>, anchor: Rect) {
     let p = pal();
     let rect = tab_search_rect(state, anchor);
-    let row_h = dip(MENU_ROW);
     elevated(pixels, width, height, rect, dip(BUBBLE_RADIUS), p.popup);
-    for (index, tab) in state.tabs.iter().enumerate() {
-        let row = Rect { x: rect.x, y: rect.y + dip(8.0) + index as f32 * row_h, w: rect.w, h: row_h };
-        if row.contains(state.pointer.0, state.pointer.1) {
+    // Filter field: an omnibox-toned pill with a search glyph, the
+    // query (or its placeholder), and the caret at the end of the text.
+    let input = tab_search_input_rect(state, anchor);
+    fill_round(pixels, width, height, input.x, input.y, input.w, input.h, input.h / 2.0, p.omnibox);
+    let icon = dip(16.0);
+    icons::blit(
+        pixels,
+        width,
+        height,
+        input.x + dip(10.0),
+        input.y + (input.h - icon) / 2.0,
+        icon,
+        Kind::Search,
+        p.text_secondary,
+    );
+    let cy = input.y + input.h / 2.0;
+    let text_x = input.x + dip(10.0) + icon + dip(8.0);
+    if state.tab_search_query.is_empty() {
+        draw_text(
+            pixels,
+            width,
+            height,
+            state.fonts,
+            text_x,
+            text_baseline(cy, UI_FONT),
+            UI_FONT,
+            p.text_secondary,
+            "Search tabs",
+        );
+    } else {
+        draw_text(
+            pixels,
+            width,
+            height,
+            state.fonts,
+            text_x,
+            text_baseline(cy, UI_FONT),
+            UI_FONT,
+            p.text,
+            &state.tab_search_query,
+        );
+        let caret_x = text_x + text_width(state.fonts, &state.tab_search_query, UI_FONT);
+        fill_rect(pixels, width, height, caret_x, input.y + dip(7.0), dip(1.5).max(1.0), input.h - dip(14.0), p.primary);
+    }
+    let matches = tab_search_matches(&state.tabs, &state.tab_search_query);
+    if matches.is_empty() {
+        let row = tab_search_row_rect(state, anchor, 0);
+        draw_text(
+            pixels,
+            width,
+            height,
+            state.fonts,
+            row.x + dip(16.0),
+            text_baseline(row.y + row.h / 2.0, MENU_FONT),
+            MENU_FONT,
+            p.text_secondary,
+            "No matching tabs",
+        );
+        return;
+    }
+    for (pos, &index) in matches.iter().enumerate() {
+        let tab = &state.tabs[index];
+        let row = tab_search_row_rect(state, anchor, pos);
+        if state.tab_search_sel == Some(pos) || row.contains(state.pointer.0, state.pointer.1) {
             fill_rect_alpha(pixels, width, height, row.x, row.y, row.w, row.h, p.ink.0, p.ink.1);
         }
         let cy = row.y + row.h / 2.0;
@@ -2399,6 +2791,7 @@ fn profile_rect(state: &State<'_>) -> Rect {
     let w = dip(320.0);
     Rect { x: (tools.profile.right() - w).min(state.width - w - dip(8.0)).max(dip(8.0)), y: tools.profile.bottom() + dip(6.0), w, h: dip(196.0) }
 }
+
 
 fn paint_extensions(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     let p = pal();
@@ -3520,7 +3913,7 @@ mod tests {
 
     fn plain_tabs(count: usize) -> Vec<TabPaint> {
         (0..count)
-            .map(|_| TabPaint { title: "Tab".into(), favicon: None, group: 0, group_name: String::new(), collapsed: false })
+            .map(|_| TabPaint { title: "Tab".into(), url: String::new(), favicon: None, group: 0, group_name: String::new(), collapsed: false, pinned: false })
             .collect()
     }
 
@@ -3555,6 +3948,10 @@ mod tests {
                 submenu_at: None,
                 submenu_labels: Vec::new(),
                 tab_search: false,
+                tab_search_query: String::new(),
+                tab_search_sel: None,
+                tab_scroll: 0.0,
+                maximized: false,
                 extensions: false,
                 profile: false,
                 downloads: Vec::new(),
@@ -3610,7 +4007,7 @@ mod tests {
 
     #[test]
     fn tabs_use_the_standard_width_and_overlap() {
-        let (tabs, _plus, _search) = tab_layout(1600.0, &plain_tabs(2), 1.0);
+        let tabs = tab_layout(1600.0, &plain_tabs(2), 1.0, 0.0).tabs;
         assert_eq!(tabs[0].view.w, TAB_STANDARD_W);
         assert_eq!(tabs[1].view.x - tabs[0].view.x, TAB_STANDARD_W - TAB_OVERLAP);
         assert_eq!(TAB_OVERLAP, 18.0);
@@ -3622,13 +4019,15 @@ mod tests {
 
     #[test]
     fn tab_title_is_clipped_inside_the_tab_and_captions_stay_clear() {
-        let (tabs, _plus, search) = tab_layout(1280.0, &plain_tabs(1), 1.0);
+        let geom = tab_layout(1280.0, &plain_tabs(1), 1.0, 0.0);
+        let (tabs, search) = (geom.tabs, geom.search);
         let tab = &tabs[0];
         assert!(tab.title_right < tab.close.x);
         assert!(tab.close.right() <= tab.rect.right());
         assert!(tab.rect.w <= 240.0);
         assert!(search.right() < 1280.0 - CAPTION_W * 3.0);
-        let (many, plus, _) = tab_layout(1280.0, &plain_tabs(30), 1.0);
+        let geom = tab_layout(1280.0, &plain_tabs(30), 1.0, 0.0);
+        let (many, plus) = (geom.tabs, geom.plus);
         assert!(many.last().unwrap().rect.right() <= plus.x + 1.0);
         assert!(plus.right() < 1280.0 - CAPTION_W * 3.0);
     }
@@ -3642,7 +4041,7 @@ mod tests {
             let mut pixels = vec![0u32; (w * h) as usize];
             let state = test_state(&fonts, w as f32, h as f32, dark);
             paint(&mut pixels, w, h, &state);
-            let (tabs, _, _) = tab_layout(w as f32, &state.tabs, 1.0);
+            let tabs = tab_layout(w as f32, &state.tabs, 1.0, 0.0).tabs;
             let x = (tabs[0].view.x + tabs[0].view.w / 2.0) as u32;
             assert_eq!(pixels[(38 * w + x) as usize], palette.toolbar, "active tab body");
             assert_eq!(pixels[(2 * w + 2) as usize], palette.frame, "frame");
@@ -3671,7 +4070,8 @@ mod tests {
         for scale in [1.0_f32, 1.25, 1.5, 2.0] {
             let height = chrome_height(true, scale);
             assert_eq!(height, height.round());
-            let (tabs, plus, search) = tab_layout(1100.0 * scale, &plain_tabs(3), scale);
+            let geom = tab_layout(1100.0 * scale, &plain_tabs(3), scale, 0.0);
+            let (tabs, plus, search) = (geom.tabs, geom.plus, geom.search);
             for tab in &tabs {
                 assert_eq!(tab.rect.x, tab.rect.x.round());
                 assert_eq!(tab.rect.y, tab.rect.y.round());
@@ -3841,7 +4241,8 @@ mod tests {
     fn middle_click_closes_the_tab_under_the_pointer() {
         let fonts = FontBook::bundled();
         let state = test_state(&fonts, 1600.0, 720.0, false);
-        let (tabs, plus, _) = tab_layout(state.width, &state.tabs, state.scale);
+        let geom = tab_layout(state.width, &state.tabs, state.scale, state.tab_scroll);
+        let (tabs, plus) = (geom.tabs, geom.plus);
         let (cx, cy) = tabs[1].rect.center();
         assert_eq!(hit_with_button(&state, cx, cy, PointerButton::Middle), Hit::CloseTab(1));
         // The other buttons keep their meaning at the same point.
@@ -3860,7 +4261,7 @@ mod tests {
 
     #[test]
     fn tab_drag_starts_only_past_the_threshold() {
-        let (tabs, _, _) = tab_layout(1600.0, &plain_tabs(4), 1.0);
+        let tabs = tab_layout(1600.0, &plain_tabs(4), 1.0, 0.0).tabs;
         let view_x = tabs[1].view.x;
         let mut drag = TabDrag::new(1, view_x + 40.0, view_x, 1.0);
         assert!(!drag.active);
@@ -3876,7 +4277,7 @@ mod tests {
         let fonts = FontBook::bundled();
         let mut state = test_state(&fonts, 1600.0, 720.0, false);
         state.tabs = plain_tabs(4);
-        let (tabs, _, _) = tab_layout(state.width, &state.tabs, state.scale);
+        let tabs = tab_layout(state.width, &state.tabs, state.scale, state.tab_scroll).tabs;
         let view_x = tabs[1].view.x;
         let step = tabs[1].view.x - tabs[0].view.x;
         let mut drag = TabDrag::new(1, view_x + 40.0, view_x, 1.0);
@@ -3905,7 +4306,7 @@ mod tests {
         let fonts = FontBook::bundled();
         let mut state = test_state(&fonts, 1600.0, 720.0, false);
         state.tabs = plain_tabs(4);
-        let (tabs, _, _) = tab_layout(state.width, &state.tabs, state.scale);
+        let tabs = tab_layout(state.width, &state.tabs, state.scale, state.tab_scroll).tabs;
         let step = tabs[1].view.x - tabs[0].view.x;
         let mut drag = TabDrag::new(0, tabs[0].view.x + 40.0, tabs[0].view.x, 1.0);
         drag.move_to(tabs[0].view.x + 40.0 + 2.0 * step);
@@ -3921,7 +4322,7 @@ mod tests {
         let fonts = FontBook::bundled();
         let mut state = test_state(&fonts, 1600.0, 720.0, false);
         state.tabs = plain_tabs(4);
-        let (tabs, _, _) = tab_layout(state.width, &state.tabs, state.scale);
+        let tabs = tab_layout(state.width, &state.tabs, state.scale, state.tab_scroll).tabs;
         let drag = TabDrag::begin(&state, 2, tabs[2].view.x + 30.0).expect("visible tab");
         assert_eq!(drag.tab, 2);
         assert_eq!(drag.view_x(), tabs[2].view.x);
@@ -4199,12 +4600,12 @@ mod tests {
         let fonts = FontBook::bundled();
         let mut state = test_state(&fonts, 1600.0, 720.0, false);
         state.tabs = plain_tabs(4);
-        let (base, _, _) = tab_layout(state.width, &state.tabs, state.scale);
+        let base = tab_layout(state.width, &state.tabs, state.scale, state.tab_scroll).tabs;
         let step = base[1].view.x - base[0].view.x;
         let mut drag = TabDrag::new(1, base[1].view.x + 40.0, base[1].view.x, 1.0);
         drag.move_to(base[1].view.x + 40.0 + step);
         state.tab_drag = Some(drag);
-        let (tabs, _, _) = strip_layout(&state);
+        let tabs = strip_layout(&state).tabs;
         // The dragged tab follows the pointer one slot right...
         assert_eq!(tabs[1].view.x, base[2].view.x);
         // ...the tab it passed closes into the vacated slot...
@@ -4216,7 +4617,7 @@ mod tests {
         let mut press = TabDrag::new(1, base[1].view.x + 40.0, base[1].view.x, 1.0);
         press.move_to(base[1].view.x + 42.0);
         state.tab_drag = Some(press);
-        let (tabs, _, _) = strip_layout(&state);
+        let tabs = strip_layout(&state).tabs;
         assert_eq!(tabs[1].view.x, base[1].view.x);
         assert_eq!(tabs[2].view.x, base[2].view.x);
     }
@@ -4421,5 +4822,242 @@ mod tests {
         let cx = (rect.x + rect.w / 2.0) as u32;
         let cy = (rect.y + 10.0) as u32;
         assert_ne!(pixels[(cy * w + cx) as usize], 0);
+    }
+    fn tab_paint(title: &str, url: &str, pinned: bool) -> TabPaint {
+        TabPaint {
+            title: title.into(),
+            url: url.into(),
+            favicon: None,
+            group: 0,
+            group_name: String::new(),
+            collapsed: false,
+            pinned,
+        }
+    }
+
+    #[test]
+    fn pinned_tabs_are_compact_and_lead_the_strip() {
+        let tabs = vec![
+            tab_paint("Alpha", "https://a.example", true),
+            tab_paint("Beta", "https://b.example", true),
+            tab_paint("Gamma", "https://c.example", false),
+            tab_paint("Delta", "https://d.example", false),
+        ];
+        let geom = tab_layout(1280.0, &tabs, 1.0, 0.0);
+        // Pinned tabs sit at the strip's left at the minimum width,
+        // stepped like every other tab, before the unpinned region.
+        assert_eq!(geom.tabs[0].view.x, snap(TABS_LEFT, 1.0));
+        assert_eq!(geom.tabs[0].view.w, snap(TAB_MIN_W, 1.0));
+        assert_eq!(geom.tabs[1].view.x - geom.tabs[0].view.x, snap(TAB_MIN_W - TAB_OVERLAP, 1.0));
+        assert_eq!(geom.tabs[2].view.x - geom.tabs[1].view.x, snap(TAB_MIN_W - TAB_OVERLAP, 1.0));
+        // No close button and no title on a pinned tab; the favicon is
+        // centred in the body.
+        assert_eq!(geom.tabs[0].close.w, 0.0);
+        assert_eq!(geom.tabs[0].title_left, geom.tabs[0].title_right);
+        let body_mid = geom.tabs[0].view.x + snap(TAB_EXTENSION, 1.0) + snap(TAB_MIN_W - 2.0 * TAB_EXTENSION, 1.0) / 2.0;
+        assert!((geom.tabs[0].favicon.center().0 - body_mid).abs() <= 1.0);
+        // Unpinned tabs keep the standard rendering.
+        assert_eq!(geom.tabs[2].view.w, snap(TAB_STANDARD_W, 1.0));
+        assert!(geom.tabs[2].close.w > 0.0);
+        assert!(geom.max_scroll <= 0.0);
+    }
+
+    #[test]
+    fn middle_click_ignores_pinned_tabs() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1280.0, 800.0, false);
+        state.tabs = vec![
+            tab_paint("Alpha", "https://a.example", true),
+            tab_paint("Beta", "https://b.example", false),
+        ];
+        let tabs = tab_layout(1280.0, &state.tabs, 1.0, 0.0).tabs;
+        let (x0, y0) = tabs[0].rect.center();
+        assert_eq!(hit_with_button(&state, x0, y0, PointerButton::Middle), Hit::None);
+        let (x1, y1) = tabs[1].rect.center();
+        assert_eq!(hit_with_button(&state, x1, y1, PointerButton::Middle), Hit::CloseTab(1));
+        // A primary press on the pinned tab still activates it.
+        assert_eq!(hit(&state, x0, y0), Hit::Tab(0));
+    }
+
+    #[test]
+    fn tab_drag_stops_at_the_pinned_boundary() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1280.0, 800.0, false);
+        state.tabs = vec![
+            tab_paint("P0", "", true),
+            tab_paint("P1", "", true),
+            tab_paint("U2", "", false),
+            tab_paint("U3", "", false),
+            tab_paint("U4", "", false),
+        ];
+        let tabs = tab_layout(1280.0, &state.tabs, 1.0, 0.0).tabs;
+        // A pinned tab dragged far right can only swap within the
+        // pinned region: it lands at index 1 at most.
+        let (cx, _) = tabs[0].view.center();
+        let mut drag = TabDrag::begin(&state, 0, cx).expect("pinned drag");
+        assert!(drag.move_to(cx + 600.0));
+        assert_eq!(drag.target_index(&state), 1);
+        assert_eq!(drag.finish(&state), Some((0, 1)));
+        // An unpinned tab dragged far left stops at the first
+        // unpinned slot: its pinned state cannot change by dragging.
+        let (cx, _) = tabs[4].view.center();
+        let mut drag = TabDrag::begin(&state, 4, cx).expect("unpinned drag");
+        assert!(drag.move_to(cx - 2000.0));
+        assert_eq!(drag.target_index(&state), 2);
+        let (cx, _) = tabs[2].view.center();
+        let mut drag = TabDrag::begin(&state, 2, cx).expect("unpinned drag");
+        assert!(drag.move_to(cx - 2000.0));
+        assert_eq!(drag.target_index(&state), 2);
+        assert_eq!(drag.finish(&state), None);
+        // While a pinned tab is dragged, the unpinned tabs never move.
+        let mut drag = TabDrag::begin(&state, 0, tabs[0].view.center().0).expect("pinned drag");
+        assert!(drag.move_to(tabs[0].view.center().0 + 600.0));
+        state.tab_drag = Some(drag);
+        let shifted = strip_layout(&state).tabs;
+        assert_eq!(shifted[2].view.x, tabs[2].view.x);
+        assert_eq!(shifted[4].view.x, tabs[4].view.x);
+    }
+
+    #[test]
+    fn overflow_scrolls_instead_of_shrinking_below_the_minimum() {
+        let tabs = plain_tabs(60);
+        let geom = tab_layout(1280.0, &tabs, 1.0, 0.0);
+        assert!(geom.max_scroll > 0.0);
+        // Visible tabs keep the minimum width; the first sits at the
+        // viewport's left edge, right of the scroll button.
+        assert_eq!(geom.tabs[0].view.x, snap(TABS_LEFT + SCROLL_ZONE, 1.0));
+        assert!(geom.tabs.iter().filter(|g| g.view.w > 0.0).all(|g| g.view.w == snap(TAB_MIN_W, 1.0)));
+        // Tabs past the viewport have no geometry at all.
+        assert_eq!(geom.tabs[59].view.w, 0.0);
+        // Scrolling is quantized to whole tab steps.
+        assert_eq!(tab_layout(1280.0, &tabs, 1.0, 30.0).applied_scroll, TAB_MIN_W - TAB_OVERLAP);
+        assert_eq!(tab_layout(1280.0, &tabs, 1.0, -50.0).applied_scroll, 0.0);
+        // At the maximum offset the last tab is fully in view and the
+        // offset clamps there.
+        let end = tab_layout(1280.0, &tabs, 1.0, 1.0e6);
+        assert_eq!(end.applied_scroll, end.max_scroll);
+        assert!(end.tabs[59].view.w > 0.0);
+        assert!(end.tabs[59].rect.right() <= end.plus.x + 1.0);
+        // A strip that fits does not overflow (the classic layout).
+        let fits = tab_layout(1280.0, &plain_tabs(30), 1.0, 0.0);
+        assert_eq!(fits.max_scroll, 0.0);
+        assert_eq!(fits.tabs[0].view.x, snap(TABS_LEFT, 1.0));
+    }
+
+    #[test]
+    fn overflow_hit_testing_follows_the_scroll_offset() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1280.0, 800.0, false);
+        state.tabs = plain_tabs(60);
+        state.tab_scroll = max_tab_scroll(&state);
+        let geom = tab_layout(1280.0, &state.tabs, 1.0, state.tab_scroll);
+        // The last tab, scrolled into view, hits as itself.
+        let (cx, cy) = geom.tabs[59].rect.center();
+        assert_eq!(hit(&state, cx, cy), Hit::Tab(59));
+        // A tab scrolled out of view cannot be hit where it would
+        // have been unscrolled.
+        let start = tab_layout(1280.0, &state.tabs, 1.0, 0.0);
+        let (ox, oy) = start.tabs[59].rect.center();
+        assert_ne!(hit(&state, ox, oy), Hit::Tab(59));
+        // The scroll buttons flank the region.
+        let (lx, ly) = geom.scroll_btns[0].center();
+        assert_eq!(hit(&state, lx, ly), Hit::TabScroll(-1));
+        let (rx, ry) = geom.scroll_btns[1].center();
+        assert_eq!(hit(&state, rx, ry), Hit::TabScroll(1));
+    }
+
+    #[test]
+    fn tab_scroll_to_visible_brings_the_active_tab_into_view() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1280.0, 800.0, false);
+        state.tabs = plain_tabs(60);
+        // Already visible: the offset is untouched.
+        state.active = 10;
+        assert_eq!(tab_scroll_to_visible(&state), 0.0);
+        // The last tab needs the full scroll range.
+        state.active = 59;
+        let offset = tab_scroll_to_visible(&state);
+        assert!(offset > 0.0);
+        state.tab_scroll = offset;
+        let geom = tab_layout(1280.0, &state.tabs, 1.0, state.tab_scroll);
+        assert!(geom.tabs[59].view.w > 0.0);
+        assert!(geom.tabs[59].rect.right() <= geom.plus.x + 1.0);
+        // From the far end, activating the first tab scrolls back.
+        state.active = 0;
+        assert_eq!(tab_scroll_to_visible(&state), 0.0);
+        // No overflow, no scroll.
+        state.tabs = plain_tabs(3);
+        state.tab_scroll = 0.0;
+        assert_eq!(tab_scroll_to_visible(&state), 0.0);
+    }
+
+    #[test]
+    fn tab_search_matches_filter_by_title_and_url() {
+        let tabs = vec![
+            tab_paint("GitHub - mithu", "https://github.com/foisalislambd/mithu", false),
+            tab_paint("Rust Programming Language", "https://www.rust-lang.org/", false),
+            tab_paint("Example News", "https://git.example.com/news", false),
+        ];
+        assert_eq!(tab_search_matches(&tabs, "git"), vec![0, 2]);
+        assert_eq!(tab_search_matches(&tabs, "GIT"), vec![0, 2]);
+        assert_eq!(tab_search_matches(&tabs, "rust"), vec![1]);
+        assert_eq!(tab_search_matches(&tabs, ""), vec![0, 1, 2]);
+        assert_eq!(tab_search_matches(&tabs, "  "), vec![0, 1, 2]);
+        assert!(tab_search_matches(&tabs, "zzz").is_empty());
+    }
+
+    #[test]
+    fn tab_search_hit_rows_follow_the_filter() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1280.0, 800.0, false);
+        state.tabs = vec![
+            tab_paint("GitHub - mithu", "https://github.com/foisalislambd/mithu", false),
+            tab_paint("Rust Programming Language", "https://www.rust-lang.org/", false),
+            tab_paint("Example News", "https://git.example.com/news", false),
+        ];
+        state.tab_search = true;
+        state.tab_search_query = "git".into();
+        let search = tab_layout(1280.0, &state.tabs, 1.0, 0.0).search;
+        let row0 = tab_search_row_rect(&state, search, 0);
+        let (x, y) = row0.center();
+        assert_eq!(hit(&state, x, y), Hit::Tab(0));
+        let row1 = tab_search_row_rect(&state, search, 1);
+        let (x, y) = row1.center();
+        assert_eq!(hit(&state, x, y), Hit::Tab(2));
+        // The filter field itself swallows the press.
+        let input = tab_search_input_rect(&state, search);
+        let (x, y) = input.center();
+        assert_eq!(hit(&state, x, y), Hit::Panel);
+        // No query: rows are the tab order again.
+        state.tab_search_query = String::new();
+        let (x, y) = row1.center();
+        assert_eq!(hit(&state, x, y), Hit::Tab(1));
+    }
+
+    #[test]
+    fn maximized_window_draws_the_restore_glyph() {
+        let fonts = FontBook::bundled();
+        let (w, h) = (500u32, 140u32);
+        let render = |maximized: bool| {
+            let mut state = test_state(&fonts, w as f32, h as f32, false);
+            state.maximized = maximized;
+            let mut pixels = vec![0u32; (w * h) as usize];
+            paint(&mut pixels, w, h, &state);
+            pixels
+        };
+        let maximize = render(false);
+        let restore = render(true);
+        // The middle caption button (x in [w-92, w-46], y in [0, 34])
+        // is the only thing that changes.
+        let region = |px: &[u32]| -> Vec<u32> {
+            (0..34)
+                .flat_map(|y| ((w - 92) as usize..(w - 46) as usize).map(move |x| px[y * w as usize + x]))
+                .collect()
+        };
+        assert_ne!(region(&maximize), region(&restore));
+        // The button still reports Maximize (the toggle action).
+        let mut state = test_state(&fonts, w as f32, h as f32, false);
+        state.maximized = true;
+        assert_eq!(hit(&state, w as f32 - 69.0, 17.0), Hit::Maximize);
     }
 }

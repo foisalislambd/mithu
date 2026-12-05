@@ -58,6 +58,8 @@ pub enum MenuId {
     SaveImage,
     CopyImage,
     DuplicateTab,
+    PinTab,
+    UnpinTab,
     CloseTab,
     CloseOther,
     ReopenClosed,
@@ -189,10 +191,23 @@ pub fn image_menu() -> Vec<Row> {
 }
 
 pub fn tab_menu() -> Vec<Row> {
+    tab_menu_for(false)
+}
+
+/// The tab context menu for a tab with the given pinned state: the
+/// pin row reads "Pin tab" or "Unpin tab" after Duplicate, as in
+/// Chromium (the row's id follows the action it performs).
+pub fn tab_menu_for(pinned: bool) -> Vec<Row> {
+    let (pin_id, pin_label) = if pinned {
+        (MenuId::UnpinTab, "Unpin tab")
+    } else {
+        (MenuId::PinTab, "Pin tab")
+    };
     vec![
         row(MenuId::NewTab, "New tab to the right", "", false),
         row(MenuId::Reload, "Reload", "Ctrl+R", false),
         row(MenuId::DuplicateTab, "Duplicate", "", false),
+        row(pin_id, pin_label, "", false),
         sep(),
         row(MenuId::CloseTab, "Close", "Ctrl+W", false),
         row(MenuId::CloseOther, "Close other tabs", "", false),
@@ -301,6 +316,19 @@ mod tests {
             .expect("bookmarks bar row");
         assert_eq!(bar.shortcut, "Ctrl+B");
         assert_eq!(rows_named("tab")[0].label, "New tab to the right");
+
+    #[test]
+    fn tab_menu_pin_row_follows_the_tab_state() {
+        let unpinned = tab_menu_for(false);
+        assert!(unpinned.iter().any(|row| row.id == MenuId::PinTab && row.label == "Pin tab"));
+        assert!(!unpinned.iter().any(|row| row.id == MenuId::UnpinTab));
+        let pinned = tab_menu_for(true);
+        assert!(pinned.iter().any(|row| row.id == MenuId::UnpinTab && row.label == "Unpin tab"));
+        assert!(!pinned.iter().any(|row| row.id == MenuId::PinTab));
+        // The static menu keeps the unpinned wording for existing callers.
+        let shape = |rows: &[Row]| rows.iter().map(|row| (row.id, row.label)).collect::<Vec<_>>();
+        assert!(shape(&tab_menu()) == shape(&unpinned));
+    }
         assert_eq!(rows_named("image")[0].label, "Open image in new tab");
         assert_eq!(rows_named("link")[0].label, "Open link in new tab");
         assert_eq!(rows_named("omnibox")[0].label, "Paste and go");

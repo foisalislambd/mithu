@@ -433,6 +433,9 @@ impl App {
                 UiAction::Maximize => {
                     if let Some(window) = &self.window {
                         window.set_maximized(!window.is_maximized());
+                        if let Some(session) = &mut self.session {
+                            session.browser.set_maximized(window.is_maximized());
+                        }
                     }
                 }
                 UiAction::Fullscreen => {
@@ -537,6 +540,9 @@ impl ApplicationHandler for App {
             self.cursor = (position.x as f32, position.y as f32);
         }
         let cursor = self.cursor;
+        if let (Some(window), Some(session)) = (&self.window, &mut self.session) {
+            session.browser.set_maximized(window.is_maximized());
+        }
         let actions = {
             let Some(session) = self.session.as_mut() else {
                 return;
@@ -631,10 +637,24 @@ fn on_window(session: &mut Session, event: WindowEvent, cursor: (f32, f32)) -> V
             }
         }
         WindowEvent::MouseWheel { delta, .. } => {
-            match delta {
-                // Wheel notches are animated; touchpad pixels already are.
-                MouseScrollDelta::LineDelta(_, y) => session.browser.scroll_animated(-y * 64.0),
-                MouseScrollDelta::PixelDelta(position) => session.browser.scroll_by(-position.y as f32),
+            // Over the tab strip the wheel scrolls the strip instead
+            // (three tab steps per notch) when the strip overflows.
+            let strip = match delta {
+                MouseScrollDelta::LineDelta(_, y) => session
+                    .browser
+                    .wheel_tabs(cursor.1, -y * 66.0 * session.browser.scale()),
+                MouseScrollDelta::PixelDelta(position) => {
+                    session.browser.wheel_tabs(cursor.1, position.y as f32)
+                }
+            };
+            if !strip {
+                match delta {
+                    // Wheel notches are animated; touchpad pixels already are.
+                    MouseScrollDelta::LineDelta(_, y) => session.browser.scroll_animated(-y * 64.0),
+                    MouseScrollDelta::PixelDelta(position) => {
+                        session.browser.scroll_by(-position.y as f32)
+                    }
+                }
             }
             Vec::new()
         }
@@ -659,6 +679,9 @@ fn on_key(session: &mut Session, event: winit::event::KeyEvent) -> Vec<UiAction>
     let focused = session.browser.omnibox_focused;
     let mut actions = Vec::new();
     match &event.logical_key {
+        Key::Named(NamedKey::Enter) if session.browser.tab_search_open() => {
+            session.browser.tab_search_submit()
+        }
         Key::Named(NamedKey::Enter) if session.browser.find_focused && shift => session.browser.find_previous(),
         Key::Named(NamedKey::Enter) if session.browser.find_focused => session.browser.find_next(),
         Key::Named(NamedKey::Enter) if focused => session.browser.submit_omnibox(),
@@ -672,13 +695,25 @@ fn on_key(session: &mut Session, event: winit::event::KeyEvent) -> Vec<UiAction>
         Key::Named(NamedKey::Escape) if session.browser.page_info_is_open() => {
             session.browser.close_page_info()
         }
+        Key::Named(NamedKey::Escape) if session.browser.tab_search_open() => {
+            session.browser.close_tab_search()
+        }
         Key::Named(NamedKey::Escape) if session.browser.menu_open() => session.browser.close_menu(),
         Key::Named(NamedKey::Escape) if session.browser.bookmarks_open() => session.browser.close_bookmarks(),
         Key::Named(NamedKey::Escape) if session.browser.find_is_open() => session.browser.close_find(),
         Key::Named(NamedKey::Escape) => session.browser.blur_page(),
+        Key::Named(NamedKey::Backspace) if session.browser.tab_search_open() => {
+            session.browser.tab_search_backspace()
+        }
         Key::Named(NamedKey::Backspace) if session.browser.find_focused => session.browser.find_backspace(),
         Key::Named(NamedKey::Backspace) if focused => session.browser.backspace(),
         Key::Named(NamedKey::Backspace) if session.browser.field_focused() => session.browser.field_backspace(),
+        Key::Named(NamedKey::ArrowDown) if session.browser.tab_search_open() => {
+            session.browser.tab_search_move(1)
+        }
+        Key::Named(NamedKey::ArrowUp) if session.browser.tab_search_open() => {
+            session.browser.tab_search_move(-1)
+        }
         Key::Named(NamedKey::ArrowDown) if focused => session.browser.move_suggestion(1),
         Key::Named(NamedKey::ArrowUp) if focused => session.browser.move_suggestion(-1),
         Key::Named(NamedKey::ArrowLeft) if focused && !alt => session.browser.move_cursor(-1),
@@ -755,6 +790,11 @@ fn on_key(session: &mut Session, event: winit::event::KeyEvent) -> Vec<UiAction>
         Key::Character(text) if session.browser.find_focused && !ctrl && !alt => {
             for ch in text.chars() {
                 session.browser.find_insert(ch);
+            }
+        }
+        Key::Character(text) if session.browser.tab_search_open() && !ctrl && !alt => {
+            for ch in text.chars() {
+                session.browser.tab_search_insert(ch);
             }
         }
         Key::Character(text) if focused && !ctrl && !alt => {

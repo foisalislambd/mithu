@@ -156,6 +156,11 @@ struct Tab {
     status: LoadStatus,
     zoom: f32,
     group_id: u8,
+    /// Pinned tabs render compact in the strip's pinned region and
+    /// are kept as a prefix of the tab order. Tabs are runtime-only
+    /// in this host (prefs persist bookmarks, history, downloads and
+    /// settings, not the tab list), so the flag is not persisted.
+    pinned: bool,
     /// `MITHU_BENCH` printed this tab's first complete load.
     bench_reported: bool,
     /// Servo has painted this tab's surface at least once, so reading it
@@ -334,6 +339,15 @@ pub struct Browser {
     pressed_in_page: bool,
     link_status: String,
     tab_search: bool,
+    /// Tab-search panel filter text and selection (frame state).
+    tab_search_query: String,
+    tab_search_sel: Option<usize>,
+    /// Tab-strip scroll offset (DIP) while the strip overflows.
+    tab_scroll: f32,
+    /// The tab the open context menu was summoned on, if any.
+    menu_tab: Option<usize>,
+    /// The host window is maximized (drives the Restore caption).
+    maximized: bool,
     extensions_open: bool,
     profile_open: bool,
     page_info_open: bool,
@@ -526,6 +540,11 @@ impl Browser {
             pressed_in_page: false,
             link_status: String::new(),
             tab_search: false,
+            tab_search_query: String::new(),
+            tab_search_sel: None,
+            tab_scroll: 0.0,
+            menu_tab: None,
+            maximized: false,
             extensions_open: false,
             profile_open: false,
             page_info_open: false,
@@ -806,6 +825,7 @@ impl Browser {
         self.active = (self.active + 1) % self.tabs.len();
         self.resize_active();
         self.sync_active();
+        self.ensure_active_tab_visible();
         self.bump();
     }
 
@@ -816,6 +836,7 @@ impl Browser {
         self.active = (self.active + self.tabs.len() - 1) % self.tabs.len();
         self.resize_active();
         self.sync_active();
+        self.ensure_active_tab_visible();
         self.bump();
     }
 
@@ -838,7 +859,98 @@ impl Browser {
         }
         self.resize_active();
         self.sync_active();
+        self.ensure_active_tab_visible();
         self.bump();
+    }
+
+    /// Scroll the strip so the active tab is visible: keyboard tab
+    /// switches can land on a tab scrolled out of view.
+    fn ensure_active_tab_visible(&mut self) {
+        let state = self.chrome_state();
+        let next = chrome::tab_scroll_to_visible(&state);
+        self.tab_scroll = next;
+    }
+
+    /// Whether the context menu's target tab is pinned (the tab
+    /// menu's Pin/Unpin row follows the target, not the active tab).
+    fn menu_tab_pinned(&self) -> bool {
+        self.menu_tab
+            .and_then(|index| self.tabs.get(index))
+            .is_some_and(|tab| tab.pinned)
+    }
+
+    /// Pin or unpin a tab, moving it across the region boundary:
+    /// pinning moves it to the end of the pinned prefix, unpinning
+    /// to the start of the unpinned region (Chromium's placement).
+    /// The pinned state never changes by dragging, only from here.
+    pub fn toggle_tab_pin(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let pinning = !tab.pinned;
+        let pinned_count = self.tabs.iter().take_while(|tab| tab.pinned).count();
+        let target = if pinning {
+            pinned_count
+        } else {
+            pinned_count - 1
+        };
+        if target == index {
+            self.tabs[index].pinned = pinning;
+            self.bump();
+            return;
+        }
+        let mut tab = self.tabs.remove(index);
+        tab.pinned = pinning;
+        self.tabs.insert(target, tab);
+        self.active = if self.active == index {
+            target
+        } else if index < self.active && self.active <= target {
+            self.active - 1
+        } else if target <= self.active && self.active < index {
+            self.active + 1
+        } else {
+            self.active
+        };
+        self.resize_active();
+        self.sync_active();
+        self.bump();
+    }
+
+    /// The host window's maximized state, mirrored into the frame so
+    /// the middle caption button draws Restore while maximized.
+    pub fn set_maximized(&mut self, maximized: bool) {
+        if self.maximized != maximized {
+            self.maximized = maximized;
+            self.bump();
+        }
+    }
+
+    /// Wheel over the tab strip: scroll the strip when it overflows.
+    /// `y` and `delta_px` are device pixels; the delta is added to
+    /// the scroll offset. Returns true when the strip consumed the
+    /// wheel (the caller then skips its page scroll).
+    pub fn wheel_tabs(&mut self, y: f32, delta_px: f32) -> bool {
+        let scale = if self.scale.is_finite() && self.scale >= 1.0 {
+            self.scale
+        } else {
+            1.0
+        };
+        if y >= (40.0 * scale).round() {
+            return false;
+        }
+        let state = self.chrome_state();
+        if chrome::max_tab_scroll(&state) <= 0.0 {
+            return false;
+        }
+        let next = chrome::clamp_tab_scroll(&state, self.tab_scroll + delta_px / scale);
+        self.tab_scroll = next;
+        self.bump();
+        true
+    }
+
+    /// The frame's scale factor (device pixels per DIP).
+    pub fn scale(&self) -> f32 {
+        self.scale
     }
 
     pub fn zoom_in(&mut self) {
@@ -1036,6 +1148,71 @@ impl Browser {
 
     pub fn find_is_open(&self) -> bool {
         self.find_open
+    }
+
+    pub fn tab_search_open(&self) -> bool {
+        self.tab_search
+    }
+
+    pub fn close_tab_search(&mut self) {
+        if self.tab_search {
+            self.tab_search = false;
+            self.bump();
+        }
+    }
+
+    /// Typing in the tab-search panel's filter field.
+    pub fn tab_search_insert(&mut self, ch: char) {
+        if ch.is_control() {
+            return;
+        }
+        self.tab_search_query.push(ch);
+        self.tab_search_sel = None;
+        self.bump();
+    }
+
+    pub fn tab_search_backspace(&mut self) {
+        if self.tab_search_query.pop().is_some() {
+            self.tab_search_sel = None;
+            self.bump();
+        }
+    }
+
+    fn tab_search_matches(&self) -> Vec<usize> {
+        let state = self.chrome_state();
+        chrome::tab_search_matches(&state.tabs, &self.tab_search_query)
+    }
+
+    /// Arrow keys in the tab-search panel: move the selection within
+    /// the filtered list.
+    pub fn tab_search_move(&mut self, dir: i32) {
+        let matches = self.tab_search_matches();
+        if matches.is_empty() {
+            return;
+        }
+        let next = match self.tab_search_sel {
+            Some(sel) => (sel as i32 + dir).clamp(0, matches.len() as i32 - 1) as usize,
+            None if dir >= 0 => 0,
+            None => matches.len() - 1,
+        };
+        if self.tab_search_sel != Some(next) {
+            self.tab_search_sel = Some(next);
+            self.bump();
+        }
+    }
+
+    /// Enter in the tab-search panel: activate the selected match, or
+    /// the first match when nothing is selected, closing the panel.
+    pub fn tab_search_submit(&mut self) {
+        let matches = self.tab_search_matches();
+        let target = self
+            .tab_search_sel
+            .and_then(|sel| matches.get(sel).copied())
+            .or_else(|| matches.first().copied());
+        match target {
+            Some(index) => self.activate_tab(index),
+            None => self.close_tab_search(),
+        }
     }
 
     pub fn page_info_is_open(&self) -> bool {
@@ -1287,6 +1464,12 @@ impl Browser {
 
     pub fn context_target(&mut self, kind: &str, x: f32, y: f32) {
         self.pointer = (x, y);
+        if kind == "tab" {
+            self.menu_tab = match chrome::hit(&self.chrome_state(), x, y) {
+                chrome::Hit::Tab(index) | chrome::Hit::CloseTab(index) => Some(index),
+                _ => None,
+            };
+        }
         self.menu = Some(match kind {
             "link" => MenuKind::Link,
             "image" => MenuKind::Image,
@@ -1304,6 +1487,14 @@ impl Browser {
         let tab_h = (41.0 * scale).round();
         let tool_h = (48.0 * scale).round();
         if y < tab_h + tool_h {
+            self.menu_tab = if y < tab_h {
+                match chrome::hit(&self.chrome_state(), x, y) {
+                    chrome::Hit::Tab(index) | chrome::Hit::CloseTab(index) => Some(index),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             self.menu = Some(if y < tab_h {
                 MenuKind::Tab
             } else {
@@ -1382,8 +1573,21 @@ impl Browser {
             Click::AllowPermission => self.answer_permission(true),
             Click::BlockPermission => self.answer_permission(false),
             Click::NewTab => self.new_tab(),
+            Click::TabScroll(dir) => {
+                // One press scrolls a page of tabs, clamped by the frame.
+                let state = self.chrome_state();
+                let page = chrome::max_tab_scroll(&state).min(22.0 * 6.0).max(22.0);
+                let next = chrome::clamp_tab_scroll(&state, self.tab_scroll + dir as f32 * page);
+                self.tab_scroll = next;
+                self.bump();
+            }
             Click::TabSearch => {
                 self.tab_search = !self.tab_search;
+                if self.tab_search {
+                    // Opening the panel starts with a fresh filter.
+                    self.tab_search_query.clear();
+                    self.tab_search_sel = None;
+                }
                 self.menu = None;
                 self.extensions_open = false;
                 self.profile_open = false;
@@ -1869,6 +2073,7 @@ impl Browser {
             status: LoadStatus::Started,
             zoom: 1.0,
             group_id: 0,
+            pinned: false,
             bench_reported: false,
             has_frame: false,
             last_active: Instant::now(),
@@ -1890,6 +2095,7 @@ impl Browser {
                 status: LoadStatus::Started,
                 zoom: 1.0,
                 group_id: 0,
+                pinned: false,
                 bench_reported: false,
                 has_frame: false,
                 last_active: Instant::now(),
@@ -2456,6 +2662,10 @@ impl Browser {
             MenuId::ZoomOut => self.zoom_out(),
             MenuId::ZoomReset => self.zoom_reset(),
             MenuId::Find | MenuId::FindNext => self.open_find(),
+            MenuId::PinTab | MenuId::UnpinTab => {
+                let index = self.menu_tab.unwrap_or(self.active);
+                self.toggle_tab_pin(index);
+            }
             MenuId::CloseTab => self.close_tab(),
             MenuId::ReopenClosed => self.reopen_closed_tab(),
             MenuId::DuplicateTab => {
@@ -3092,6 +3302,8 @@ impl Browser {
                 let head = tab.group_id != 0 && ids.iter().position(|id| *id == tab.group_id) == Some(index);
                 chrome::TabPaint {
                     title: if tab.title.is_empty() { "New Tab".into() } else { tab.title.clone() },
+                    url: tab.url.clone(),
+                    pinned: tab.pinned,
                     favicon: tab.webview.favicon().map(|image| favicon_rgba(&image)),
                     group: group.map(|group| group.color).unwrap_or(0),
                     group_name: group.map(|group| group.name.clone()).unwrap_or_default(),
@@ -3122,7 +3334,7 @@ impl Browser {
             Some(MenuKind::Page | MenuKind::Tab | MenuKind::Omnibox | MenuKind::Link | MenuKind::Image) => Some(chrome::Popup::Context),
             None => None,
         };
-        let rows = menu_rows(self.menu);
+        let rows = menu_rows(self.menu, self.menu_tab_pinned());
         let zoom = self.tabs.get(self.active).map(|tab| (tab.zoom * 100.0).round() as u32).unwrap_or(100);
         let (submenu_at, submenu_labels) = match self.submenu {
             Some(id) => (rows.iter().position(|row| row.id == id), mithu_ui::menus::labels(&mithu_ui::menus::children(id), zoom)),
@@ -3183,6 +3395,10 @@ impl Browser {
             submenu_at,
             submenu_labels,
             tab_search: self.tab_search,
+            tab_search_query: self.tab_search_query.clone(),
+            tab_search_sel: self.tab_search_sel,
+            tab_scroll: self.tab_scroll,
+            maximized: self.maximized,
             extensions: self.extensions_open,
             profile: self.profile_open,
             downloads: self
@@ -3280,12 +3496,13 @@ impl Browser {
             chrome::Hit::Profile => Click::Profile,
             chrome::Hit::Menu => Click::MenuButton,
             chrome::Hit::Bookmark(index) => Click::Bookmark(index),
-            chrome::Hit::MenuItem(index) => menu_rows(self.menu)
+            chrome::Hit::MenuItem(index) => menu_rows(self.menu, self.menu_tab_pinned())
                 .get(index)
                 .map(|row| Click::MenuItem(row.id))
                 .unwrap_or(Click::None),
             chrome::Hit::SubmenuItem(index) => Click::SubmenuItem(index),
             chrome::Hit::Zoom(kind) => Click::Zoom(kind),
+            chrome::Hit::TabScroll(dir) => Click::TabScroll(dir),
             chrome::Hit::Suggestion(index) => Click::Suggestion(index),
             chrome::Hit::FindPrevious => Click::FindPrevious,
             chrome::Hit::FindNext => Click::FindNext,
@@ -3347,16 +3564,17 @@ enum Click {
     MenuItem(mithu_ui::menus::MenuId),
     SubmenuItem(usize),
     Zoom(i8),
+    TabScroll(i8),
     Theme,
     Content,
     None,
 }
 
-fn menu_rows(kind: Option<MenuKind>) -> Vec<mithu_ui::menus::Row> {
+fn menu_rows(kind: Option<MenuKind>, tab_pinned: bool) -> Vec<mithu_ui::menus::Row> {
     match kind {
         Some(MenuKind::App) => mithu_ui::menus::app_menu(),
         Some(MenuKind::Page) => mithu_ui::menus::page_menu(),
-        Some(MenuKind::Tab) => mithu_ui::menus::tab_menu(),
+        Some(MenuKind::Tab) => mithu_ui::menus::tab_menu_for(tab_pinned),
         Some(MenuKind::Omnibox) => mithu_ui::menus::omnibox_menu(),
         Some(MenuKind::Link) => mithu_ui::menus::link_menu(),
         Some(MenuKind::Image) => mithu_ui::menus::image_menu(),

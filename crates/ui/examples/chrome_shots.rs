@@ -5,7 +5,15 @@
 use mithu_ui::chrome::{self, Popup, Secure, State, TabPaint};
 
 fn tab(title: &str, group: u8) -> TabPaint {
-    TabPaint { title: title.into(), favicon: None, group, group_name: String::new(), collapsed: false }
+    TabPaint {
+        title: title.into(),
+        url: String::new(),
+        favicon: None,
+        group,
+        group_name: String::new(),
+        collapsed: false,
+        pinned: false,
+    }
 }
 
 struct Scene {
@@ -37,6 +45,16 @@ struct Scene {
     zoom: bool,
     /// Delete-browsing-data dialog open.
     clear: bool,
+    /// The first two tabs are pinned.
+    pinned: bool,
+    /// Sixty tabs: the strip overflows and scrolls.
+    overflow: bool,
+    /// Tab-search panel open with this filter typed.
+    search_panel: bool,
+    /// Active tab index and strip scroll offset (DIP) for the scene.
+    active: usize,
+    scroll: f32,
+    query: &'static str,
 }
 
 /// The host matches for the typed text "git" in the dropdown scenes:
@@ -80,6 +98,12 @@ fn main() {
         bookmark_edit: false,
         zoom: false,
         clear: false,
+        pinned: false,
+        overflow: false,
+        search_panel: false,
+        active: 0,
+        scroll: 0.0,
+        query: "",
     };
     let scenes = [
         Scene { ..base },
@@ -106,6 +130,9 @@ fn main() {
         Scene { name: "light-bookmark-editor", bookmark_edit: true, ..base },
         Scene { name: "light-zoom-bubble", zoom: true, ..base },
         Scene { name: "light-clear-data", clear: true, ..base },
+        Scene { name: "light-pinned-tabs", pinned: true, ..base },
+        Scene { name: "light-overflow-tabs", overflow: true, active: 12, scroll: 132.0, ..base },
+        Scene { name: "light-tab-search-filter", search_panel: true, query: "git", ..base },
     ];
     for scene in scenes {
         let s = scene.scale;
@@ -123,6 +150,29 @@ fn main() {
             tabs = vec![tab("Notes - example.com", 1), tab("Maps - example.com", 1), tab("Rust Programming Language", 0)];
             tabs[0].group_name = "Work".into();
             tabs[1].group_name = "Work".into();
+        }
+        // URLs for the tab-search filter and two pinned tabs.
+        let urls = [
+            "https://en.wikipedia.org/wiki/Main_Page",
+            "https://www.rust-lang.org/",
+            "https://github.com/foisalislambd/mithu",
+            "mithu://newtab",
+        ];
+        for (tab, url) in tabs.iter_mut().zip(urls.iter()) {
+            tab.url = url.to_string();
+        }
+        if scene.pinned {
+            tabs[0].pinned = true;
+            tabs[1].pinned = true;
+        }
+        if scene.overflow {
+            tabs = (0..60)
+                .map(|i| {
+                    let mut t = tab(&format!("Example page number {}", i + 1), 0);
+                    t.url = format!("https://example.com/page-{}", i + 1);
+                    t
+                })
+                .collect();
         }
         let menu_labels: Vec<String> = mithu_ui::menus::labels(&mithu_ui::menus::app_menu(), 100);
         // The dropdown scenes run the real suggestion pipeline: the
@@ -150,7 +200,7 @@ fn main() {
             width: w,
             height: h,
             tabs,
-            active: 0,
+            active: scene.active,
             omnibox: scene.omnibox.into(),
             omnibox_focused: scene.focused,
             cursor: scene.omnibox.chars().count(),
@@ -174,7 +224,11 @@ fn main() {
             menu_labels,
             submenu_at: None,
             submenu_labels: Vec::new(),
-            tab_search: false,
+            tab_search: scene.search_panel,
+            tab_search_query: scene.query.into(),
+            tab_search_sel: if scene.search_panel { Some(0) } else { None },
+            tab_scroll: scene.scroll,
+            maximized: false,
             extensions: false,
             profile: false,
             downloads: if scene.downloads {
@@ -240,7 +294,7 @@ fn main() {
                 800.0 * s
             } else if scene.menu {
                 720.0 * s
-            } else if dropdown || scene.downloads {
+            } else if dropdown || scene.downloads || scene.search_panel {
                 420.0 * s
             } else if scene.bookmark_edit || scene.zoom {
                 340.0 * s

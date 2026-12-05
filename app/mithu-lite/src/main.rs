@@ -18,7 +18,7 @@ use mithu_ui::chrome::{self, Hit, Popup, Secure, TabPaint};
 use mithu_ui::parse_location;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalPosition;
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
@@ -467,6 +467,9 @@ struct TabInfo {
     group: u8,
     group_name: String,
     collapsed: bool,
+    /// Pinned tabs render compact in the strip's pinned region and
+    /// are kept as a prefix of the tab order.
+    pinned: bool,
     /// Page icon in straight RGBA. Internal pages use their own icon.
     favicon: Option<(u32, u32, Vec<u8>)>,
 }
@@ -490,6 +493,13 @@ struct Model {
     submenu: Option<mithu_ui::menus::MenuId>,
     quit: bool,
     tab_search: bool,
+    /// Tab-search panel filter text and selection (frame state).
+    tab_search_query: String,
+    tab_search_sel: Option<usize>,
+    /// Tab-strip scroll offset (DIP) while the strip overflows.
+    tab_scroll: f32,
+    /// The tab the open context menu was summoned on, if any.
+    menu_tab: Option<usize>,
     extensions: bool,
     profile: bool,
     page_info: bool,
@@ -561,6 +571,10 @@ impl Model {
             submenu: None,
             quit: false,
             tab_search: false,
+            tab_search_query: String::new(),
+            tab_search_sel: None,
+            tab_scroll: 0.0,
+            menu_tab: None,
             extensions: false,
             profile: false,
             page_info: false,
@@ -763,6 +777,7 @@ impl App {
                 group: 0,
                 group_name: String::new(),
                 collapsed: false,
+                pinned: false,
                 favicon: None,
             });
             model.active = model.tabs.len() - 1;
@@ -1348,9 +1363,20 @@ impl App {
             Hit::Tab(index) => self.select_tab(index),
             Hit::CloseTab(index) => self.close_index(index),
             Hit::NewTab => self.open_tab("about:newtab", true),
+            Hit::TabScroll(dir) => {
+                let mut model = self.model();
+                let state = self.paint_state(&model);
+                let page = chrome::max_tab_scroll(&state).min(22.0 * 6.0).max(22.0);
+                let next = chrome::clamp_tab_scroll(&state, model.tab_scroll + dir as f32 * page);
+                model.tab_scroll = next;
+            }
             Hit::TabSearch => {
                 let mut model = self.model();
                 model.tab_search = !model.tab_search;
+                if model.tab_search {
+                    model.tab_search_query.clear();
+                    model.tab_search_sel = None;
+                }
                 model.menu = None;
                 model.extensions = false;
                 model.profile = false;
@@ -1539,6 +1565,8 @@ impl App {
                 return;
             }
             model.active = index;
+            let visible_offset = chrome::tab_scroll_to_visible(&self.paint_state(&model));
+            model.tab_scroll = visible_offset;
             model.tab_search = false;
             model.menu = None;
             model.page_info = false;
@@ -1549,6 +1577,98 @@ impl App {
             model.omnibox = model.tabs[index].url.clone();
         }
         self.apply_bounds();
+    }
+
+    /// Pin or unpin a tab, moving it across the region boundary:
+    /// pinning moves it to the end of the pinned prefix, unpinning
+    /// to the start of the unpinned region (Chromium's placement).
+    /// The pinned state never changes by dragging, only from here.
+    fn toggle_pin_tab(&mut self, index: usize) {
+        {
+            let mut model = self.model();
+            let Some(tab) = model.tabs.get(index) else {
+                return;
+            };
+            let pinning = !tab.pinned;
+            let pinned_count = model.tabs.iter().take_while(|tab| tab.pinned).count();
+            let target = if pinning {
+                pinned_count
+            } else {
+                pinned_count - 1
+            };
+            if target == index {
+                model.tabs[index].pinned = pinning;
+                return;
+            }
+            let mut tab = model.tabs.remove(index);
+            tab.pinned = pinning;
+            model.tabs.insert(target, tab);
+            model.active = if model.active == index {
+                target
+            } else if index < model.active && model.active <= target {
+                model.active - 1
+            } else if target <= model.active && model.active < index {
+                model.active + 1
+            } else {
+                model.active
+            };
+        }
+        self.apply_bounds();
+    }
+
+    /// Typing in the tab-search panel's filter field.
+    fn tab_search_type(&mut self, text: &str) {
+        let mut model = self.model();
+        for ch in text.chars() {
+            if !ch.is_control() {
+                model.tab_search_query.push(ch);
+            }
+        }
+        model.tab_search_sel = None;
+    }
+
+    fn tab_search_backspace(&mut self) {
+        let mut model = self.model();
+        if model.tab_search_query.pop().is_some() {
+            model.tab_search_sel = None;
+        }
+    }
+
+    /// Arrow keys in the tab-search panel: move the selection within
+    /// the filtered list.
+    fn tab_search_move(&mut self, dir: i32) {
+        let mut model = self.model();
+        let matches =
+            chrome::tab_search_matches(&self.paint_state(&model).tabs, &model.tab_search_query);
+        if matches.is_empty() {
+            return;
+        }
+        let next = match model.tab_search_sel {
+            Some(sel) => (sel as i32 + dir).clamp(0, matches.len() as i32 - 1) as usize,
+            None if dir >= 0 => 0,
+            None => matches.len() - 1,
+        };
+        model.tab_search_sel = Some(next);
+    }
+
+    /// Enter in the tab-search panel: activate the selected match, or
+    /// the first match when nothing is selected, closing the panel.
+    fn tab_search_submit(&mut self) {
+        let target = {
+            let model = self.model();
+            let matches =
+                chrome::tab_search_matches(&self.paint_state(&model).tabs, &model.tab_search_query);
+            model
+                .tab_search_sel
+                .and_then(|sel| matches.get(sel).copied())
+                .or_else(|| matches.first().copied())
+        };
+        match target {
+            Some(index) => self.select_tab(index),
+            None => {
+                self.model().tab_search = false;
+            }
+        }
     }
 
     fn close_index(&mut self, index: usize) {
@@ -1591,6 +1711,8 @@ impl App {
                     .submenu
                     .map(mithu_ui::menus::children)
                     .unwrap_or_default()
+            } else if model.menu_name == "tab" {
+                tab_menu_rows(&model)
             } else {
                 mithu_ui::menus::rows_named(&model.menu_name)
             };
@@ -1609,6 +1731,13 @@ impl App {
             model.submenu = None;
         }
         match id {
+            MenuId::PinTab | MenuId::UnpinTab => {
+                let index = {
+                    let model = self.model();
+                    model.menu_tab.unwrap_or(model.active)
+                };
+                self.toggle_pin_tab(index);
+            }
             MenuId::NewTab => {
                 self.open_tab("mithu://newtab", false);
             }
@@ -2262,10 +2391,12 @@ impl App {
                 } else {
                     tab.title.clone()
                 },
+                url: tab.url.clone(),
                 favicon: tab.favicon.clone(),
                 group: tab.group,
                 group_name: tab.group_name.clone(),
                 collapsed: tab.collapsed,
+                pinned: tab.pinned,
             })
             .collect();
         let location = model.active().map(|tab| tab.url.as_str()).unwrap_or("");
@@ -2340,6 +2471,13 @@ impl App {
                 })
                 .unwrap_or_default(),
             tab_search: model.tab_search,
+            tab_search_query: model.tab_search_query.clone(),
+            tab_search_sel: model.tab_search_sel,
+            tab_scroll: model.tab_scroll,
+            maximized: self
+                .window
+                .as_ref()
+                .is_some_and(|window| window.is_maximized()),
             extensions: model.extensions,
             profile: model.profile,
             downloads: model
@@ -2724,7 +2862,17 @@ impl ApplicationHandler for App {
                     } else {
                         "page"
                     };
+                    let menu_tab = if name == "tab" {
+                        let model = self.model();
+                        match chrome::hit(&self.paint_state(&model), x, y) {
+                            chrome::Hit::Tab(index) | chrome::Hit::CloseTab(index) => Some(index),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
                     let mut model = self.model();
+                    model.menu_tab = menu_tab;
                     model.menu_name = name.into();
                     model.menu = Some(Popup::Context);
                     model.submenu = None;
@@ -2742,6 +2890,26 @@ impl ApplicationHandler for App {
                     self.request_redraw();
                 }
             }
+            WindowEvent::MouseWheel { delta, .. } => {
+                // Over the tab strip the wheel scrolls the strip
+                // (three tab steps per notch) when it overflows; page
+                // wheels belong to the webview child window.
+                let (_, y) = self.model().pointer;
+                let scale = if self.scale >= 1.0 { self.scale } else { 1.0 };
+                if y < (40.0 * scale).round() {
+                    let mut model = self.model();
+                    let state = self.paint_state(&model);
+                    if chrome::max_tab_scroll(&state) > 0.0 {
+                        let delta_px = match delta {
+                            MouseScrollDelta::LineDelta(_, units) => -units * 66.0 * scale,
+                            MouseScrollDelta::PixelDelta(position) => position.y as f32,
+                        };
+                        let next =
+                            chrome::clamp_tab_scroll(&state, model.tab_scroll + delta_px / scale);
+                        model.tab_scroll = next;
+                    }
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state != ElementState::Pressed {
                     return;
@@ -2753,6 +2921,9 @@ impl ApplicationHandler for App {
                 match event.logical_key {
                     Key::Named(NamedKey::Enter) if self.model().bookmark_editor.is_some() => {
                         self.bookmark_done()
+                    }
+                    Key::Named(NamedKey::Enter) if self.model().tab_search => {
+                        self.tab_search_submit()
                     }
                     Key::Named(NamedKey::Enter) if focused || self.model().find_focused => {
                         self.submit()
@@ -2772,12 +2943,17 @@ impl ApplicationHandler for App {
                             model.find_focused = false;
                             model.find_count = (0, 0);
                             model.tab_search = false;
+                            model.tab_search_query.clear();
+                            model.tab_search_sel = None;
                         }
                     }
                     Key::Named(NamedKey::Backspace) if self.model().bookmark_editor.is_some() => {
                         if let Some(editor) = &mut self.model().bookmark_editor {
                             editor.backspace();
                         }
+                    }
+                    Key::Named(NamedKey::Backspace) if self.model().tab_search => {
+                        self.tab_search_backspace()
                     }
                     Key::Named(NamedKey::Backspace) if focused || self.model().find_focused => {
                         self.backspace()
@@ -2820,6 +2996,12 @@ impl ApplicationHandler for App {
                         } else {
                             model.cursor += 1;
                         }
+                    }
+                    Key::Named(NamedKey::ArrowDown) if self.model().tab_search => {
+                        self.tab_search_move(1)
+                    }
+                    Key::Named(NamedKey::ArrowUp) if self.model().tab_search => {
+                        self.tab_search_move(-1)
                     }
                     Key::Named(NamedKey::ArrowDown) if focused => {
                         let mut model = self.model();
@@ -2932,6 +3114,9 @@ impl ApplicationHandler for App {
                                 editor.insert(ch);
                             }
                         }
+                    }
+                    Key::Character(text) if self.model().tab_search && !ctrl && !alt => {
+                        self.tab_search_type(&text);
                     }
                     Key::Character(text)
                         if (focused || self.model().find_focused) && !ctrl && !alt =>
@@ -3244,12 +3429,27 @@ fn lock(shared: &Mutex<Model>) -> std::sync::MutexGuard<'_, Model> {
     model
 }
 
+/// The tab context menu for the tab it was summoned on: the Pin
+/// row reads Pin or Unpin after that tab's current state.
+fn tab_menu_rows(model: &Model) -> Vec<mithu_ui::menus::Row> {
+    let pinned = model
+        .menu_tab
+        .and_then(|index| model.tabs.get(index))
+        .is_some_and(|tab| tab.pinned);
+    mithu_ui::menus::tab_menu_for(pinned)
+}
+
 fn menu_labels(model: &Model) -> Vec<String> {
     if model.menu.is_none() {
         return Vec::new();
     }
     let zoom = (model.prefs.zoom * 100.0).round() as u32;
-    mithu_ui::menus::labels(&mithu_ui::menus::rows_named(&model.menu_name), zoom)
+    let rows = if model.menu_name == "tab" {
+        tab_menu_rows(model)
+    } else {
+        mithu_ui::menus::rows_named(&model.menu_name)
+    };
+    mithu_ui::menus::labels(&rows, zoom)
 }
 
 fn reveal_path(path: &str, folder: bool) {
