@@ -1,6 +1,6 @@
 # Architecture
 
-The full build's page engine is Servo, embedded from `third_party/servo` (`components/servo`, commit `bad39019b`). Mithu Lite (`app/mithu-lite`) does not link that engine. It hosts one `wry` webview per tab and paints the same frame from `crates/ui`. The custom DOM, CSS, JavaScript, layout, and network crates have been removed. The notes below about a from-scratch pipeline describe that earlier design.
+The full build's page engine is Servo, embedded from `third_party/servo` (`components/servo`, commit `bad39019b`). Mithu Lite (`app/mithu-lite`) does not link that engine. It hosts one `wry` webview per tab and paints the same frame from `crates/ui`. The custom DOM, CSS, JavaScript, layout, and network crates have been removed; the sections below describe the current tree, not that earlier design.
 
 Mithu is a small browser written in this repository. Chromium is the reference for how the pieces fit together. The checkouts used while writing this live outside the git tree, at `/home/ubuntu/scratch/`, and are not committed:
 
@@ -18,63 +18,50 @@ The frame stays Mithu's. The page engine is Servo, through the `servo` crate in 
 
 Chromium draws its widgets with the Views toolkit (`chrome/browser/ui/views`) and draws web content with Skia through the compositor (`cc/`). Mithu does not take a widget toolkit for a frame that is a handful of rectangles and glyphs. The page is composited by Servo's WebRender into the window GL surface. The frame stays a CPU image uploaded only when it changes.
 
-Other existing edges stay as they are: `rustls` and `webpki-roots` for TLS, `fontdue` for glyphs, and the `image` crate (via `mithu-image`) for PNG, JPEG, GIF, and WebP. The screenshot path reuses that same `image` crate to write a PNG. `flate2` and `brotli` are the only new third-party crates. Nothing already in the workspace inflates gzip, deflate, or brotli.
+The frame's own edges are small: tiny-skia paths for shapes, resvg for the Lucide icons, and `mithu-text` (rustybuzz shaping, fontdue rasterizing) for frame glyphs. Page decoding, TLS, and media are Servo's; the shell only installs the `rustls` aws-lc crypto provider that Servo's TLS stack is built on, and no Mithu crate speaks TLS itself. The `image` crate is used by `app/mithu` only to read the window icon and encode `--screenshot` PNGs.
 
 ## Process model
 
 Chromium's browser process owns the window, tabs, navigation, cookies, and the cache (`chrome/browser`, `content/browser`, `net/`). A renderer process owns the document, style, layout, paint, and JavaScript (`content/renderer`, `third_party/blink`, V8). `content/browser/renderer_host/render_frame_host_impl.cc` is the browser side of a frame. `content/renderer/render_frame_impl.cc` is the renderer side.
 
-Mithu uses the same cut, and runs both sides in one process. That is Chromium's `--single-process` mode. A second process would spend memory this browser is trying not to spend. The messages that would cross a pipe later live in `crates/shell/src/process.rs`:
+Mithu's Servo edition keeps Chromium's cut where Servo provides it: Servo runs multiprocess, with one content process per site (registrable domain) capped at four, and blank and internal pages stay in the window process. [PROCESS.md](PROCESS.md) is the detailed comparison, including the Servo patch that applies the policy. The Lite edition is one window process plus the OS webview's own processes. Network, cookies, and the cache live inside the engine in both editions.
 
-- `BrowserToRenderer::Commit` is "the browser fetched this document."
-- `RendererToBrowser::Committed` is "the renderer parsed it and this is the title."
-- `RendererToBrowser::Navigate` is a link, form, or script asking the browser to load a new URL.
-
-Today `Browser::install` in `crates/shell` builds the `Committed` message after the renderer crates have parsed and laid out the page. The network profile (cookie jar and HTTP cache) stays on the browser side, in `mithu-net`, and the renderer reaches it by calling `mithu_net::get`. That call is the stand-in for an IPC to the network service.
+`crates/shell/src/process.rs` still holds the `BrowserToRenderer` / `RendererToBrowser` message enums from the in-tree-engine design. The file is not declared as a module and nothing sends those messages; the boundary it describes belonged to the removed engine.
 
 ## How a page loads
 
 Same order Chromium uses, with a much smaller implementation at each step:
 
-1. The omnibox text becomes a URL (`mithu-url`). A hostname without a scheme is HTTPS. Other text is a DuckDuckGo query.
-2. The browser process fetches it (`mithu-net`): HTTP/1.1, or HTTP/2 when TLS negotiates `h2`, redirects, `Cookie` / `Set-Cookie` (`Expires` and `SameSite`), gzip/deflate/brotli, a memory cache, and a disk cache for non-loopback `Cache-Control: max-age` responses.
-3. The renderer parses HTML into a DOM (`mithu-html`, `mithu-dom`).
-4. CSS is parsed and cascaded by Servo's Stylo (`mithu-style`, through the Blitz DOM). The user-agent sheet, author sheets, inline styles, and media queries all go through that cascade.
-5. Boa runs classic scripts and module scripts (`mithu-js`) against that DOM.
-6. Layout builds boxes with Taffy and Parley (`mithu-layout`). Paint writes pixels (`mithu-paint`) with glyphs from `mithu-text` (rustybuzz, including Bengali) and decoded images from `mithu-image`.
-7. The shell composites the page under the browser frame. A window GL context presents that on the GPU; otherwise `softbuffer` presents the software framebuffer.
+1. The omnibox text becomes a URL or a search. A hostname without a scheme is HTTPS. Other text goes to the chosen search engine (DuckDuckGo by default).
+2. The Servo edition hands the URL to the tab's Servo `WebView`, which fetches, parses, styles, scripts, lays out, and paints it with Servo's own network stack and SpiderMonkey. The Lite edition loads it in the tab's `wry` webview, and the OS engine does the same work.
+3. Internal pages (`mithu://settings`, `mithu://newtab`, and the rest) are generated HTML from `crates/ui/src/pages.rs`. The Servo shell loads them into the webview like any page; Lite serves them through `wry`'s custom scheme. `mithu://do?...` URLs are the command channel back into the host (bookmarks, clear data, download actions).
+4. The shell composites the page under the browser frame. A window GL context presents that on the GPU; otherwise `softbuffer` presents the software framebuffer.
 
 ## Chromium component map
 
 | Chromium | Mithu | What exists now |
 | --- | --- | --- |
-| `chrome/browser/ui/views/frame/browser_view.cc` and `layout/browser_view_layout.cc` | `crates/shell` frame | Tab strip, toolbar, omnibox, bookmarks bar, content, status line. `browser_view_tabbed_layout_impl.cc` stacks toolbar then bookmark bar; Mithu does the same. |
-| `chrome/browser/ui/views/toolbar/toolbar_view.cc` | shell toolbar | Back, forward, reload, app menu. Icons are glyphs, not vector assets. |
-| `chrome/browser/ui/views/location_bar/location_bar_view.cc` | omnibox in shell | Text entry, suggestions from bookmarks and history, star button inside the field. |
-| `chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc` | bookmarks bar in shell | A chip per bookmark under the toolbar. Ctrl+B still opens the list. |
-| `chrome/browser/ui/color/chrome_color_id.h` | color constants in shell | Light Chrome colors: tab strip `#DEE1E6`, white toolbar, omnibox `#F1F3F4`, focus `#1A73E8`. |
-| `chrome/browser/ui` new tab | `about:mithu` | Centered mark, a search hint, and shortcut tiles. Not Google's new tab page. |
-| `content/browser` navigation | `Browser` history in shell | Per-tab history, back, forward, reload. Reload bypasses the cache. |
-| `net/url_request`, `net/http/http_cache.h`, `net/spdy` | `mithu-net` | HTTP/1.1 and a one-stream HTTP/2 client, redirects, a 32-entry memory cache, and a disk cache under `MITHU_CACHE` or the temp directory. |
-| `net/cookies/cookie_store.h` | `CookieJar` in `mithu-net` | Name, value, domain, path, Secure, Max-Age, Expires, SameSite. One jar for the process. |
-| `net/socket/ssl_client_socket.h` | Rustls in `mithu-net` | Certificate check against the webpki root set. |
-| `third_party/blink/renderer/core/html` | `mithu-html` | Tokenizer and a tree builder, including tables and the adoption agency algorithm. Not a full HTML5 parser. |
-| `third_party/blink/renderer/core/dom/document.h` | `mithu-dom` | Arena DOM. Scripts can mutate it through Boa. |
-| `third_party/blink/renderer/core/css` | `mithu-style` (Stylo via Blitz) | Parsing, cascade, selectors, custom properties, media queries, and `getComputedStyle`. `querySelector` still uses Mithu's selector matcher. |
-| `third_party/blink/renderer/core/layout/layout_object.h` | `mithu-layout` (Taffy + Parley) | Block, flex, grid, floats, and inline line breaking. |
-| `cc/` compositor | Servo WebRender, `crates/composite` | The page is blitted from an offscreen framebuffer into the window. The browser frame is a CPU image drawn over it. |
-| `v8/src` | `mithu-js` (Boa) | DOM bindings, events, timers, `fetch`, modules. Boa, not V8. |
-| `chrome/browser/ui/views` widget tree | `winit` in `app/mithu` | One native window. Input is applied on the window thread. `softbuffer` is the fallback when there is no GL context. |
+| `chrome/browser/ui/views/frame/browser_view.cc` and `layout/browser_view_layout.cc` | `crates/ui` frame, host state in `crates/shell` / `app/mithu-lite` | `chrome::paint` rasterizes the whole frame (tab strip, toolbar, omnibox, bookmarks bar, menus, bubbles, find bar, status bubble) into a pixel buffer from a `chrome::State`; `chrome::hit` hit-tests the same geometry. Each host owns the state and feeds it. `browser_view_tabbed_layout_impl.cc` stacks toolbar then bookmark bar; Mithu does the same. |
+| `chrome/browser/ui/views/toolbar/toolbar_view.cc` | toolbar in `crates/ui/src/chrome.rs` | Back, forward, reload/stop, home, extensions, downloads, profile, app menu. Icons are Lucide SVGs rasterized with resvg. |
+| `chrome/browser/ui/views/location_bar/location_bar_view.cc` | omnibox in `crates/ui/src/chrome.rs` | Text entry with a painted selection and inline autocomplete, suggestions with titles and per-kind icons fed by the hosts from bookmarks and history, the security chip opening the page-info bubble, and the star opening the bookmark editor. |
+| `chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc` | bookmarks bar in `crates/ui/src/chrome.rs` | A chip per bookmark under the toolbar. Ctrl+B toggles the bar. |
+| `chrome/browser/ui/color/chrome_color_id.h` | `Palette` in `crates/ui/src/chrome.rs` | GM3 tokens, light and dark: frame `#D3E3FD` / `#1F2020`, toolbar `#FFFFFF` / `#3C3C3C`, omnibox `#EDF2FA` / `#282828`, primary `#0B57D0` / `#A8C7FA`. Internal pages carry CSS variables for the same roles in `crates/ui/src/pages.rs`. |
+| `chrome/browser/ui` new tab | `mithu://newtab` | A generated HTML page: the mark, a search pill for the chosen engine, and shortcut tiles. It is the only new-tab surface; every entry path in both editions loads it. Not Google's new tab page. |
+| `content/browser` navigation | `Browser` in `crates/shell`, `Model` in `app/mithu-lite` | Per-tab history, back, forward, reload. Tabs are runtime-only: neither edition persists the tab list, so a restart does not restore it. |
+| `net/url_request`, `net/http/http_cache.h`, `net/spdy`, `net/cookies/cookie_store.h`, `net/socket/ssl_client_socket.h` | the engine's network stack | No Mithu network stack. Servo's net (cookies, cache, TLS) in the full edition, the OS webview's in Lite. The one exception is a download a page starts in the Servo edition, which the shell fetches itself through `crates/ui/src/pages.rs` (ureq) so it can record progress. |
+| `third_party/blink/renderer/core/html`, `core/dom`, `core/css`, `core/layout` | Servo | Tokenizer, tree builder, DOM, Stylo cascade, and layout are Servo's. |
+| `cc/` compositor | Servo WebRender, `crates/composite` | The page is blitted from an offscreen framebuffer into the window. The browser frame is a CPU image drawn over it as one textured quad. |
+| `v8/src` | SpiderMonkey, through Servo (`js_jit`) | DOM bindings, events, timers, `fetch`, modules. Lintel, the Rust port of V8, is the planned replacement (see [ENGINES.md](ENGINES.md)). |
+| `chrome/browser/ui/views` widget tree | `winit` in both apps | One native window. Input is applied on the window thread. `softbuffer` is the fallback when there is no GL context. |
 
 ## Footprint
 
 The design choices that keep the binary and the memory down:
 
-- One process, one cookie jar, one memory cache (no network service process, no GPU process).
-- The browser frame is a CPU image. The page is Servo's WebRender, presented on the window GL context when one exists.
-- Boa instead of V8.
-- HTTP/1.1 by default, with HTTP/2 only after ALPN selects `h2`. Bodies are inflated with `flate2` (gzip, deflate) and `brotli`. Those two crates were added because nothing already in the workspace decodes `Content-Encoding`.
-- Images and stylesheets are capped (16 images, stylesheets limited in size and count).
+- One window process owns the frame and the shell; Servo's content processes are capped at four (see [PROCESS.md](PROCESS.md)), and Lite adds only the OS webview's own processes. No network service process and no GPU process of Mithu's own.
+- The browser frame is a CPU image, uploaded only when it changes. The page is Servo's WebRender, presented on the window GL context when one exists.
+- No in-tree page engine: HTML, CSS, layout, network, and JavaScript are Servo's (SpiderMonkey), or the OS webview's in Lite. That is why Lite is about 5 MB and the Servo edition is not.
+- Internal pages are generated HTML with no framework and no build step.
 
 ## Window
 

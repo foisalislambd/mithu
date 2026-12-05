@@ -1,6 +1,6 @@
 # Roadmap
 
-Mithu already loads a page: URL, HTTP, HTML, CSS, DOM, Boa, layout, and paint, plus tabs, history, find, zoom, and bookmarks. The notes below are what that covers, what this round added, and what should come next. Chromium paths refer to the shallow tree described in [ARCHITECTURE.md](ARCHITECTURE.md).
+Mithu loads pages with Servo (the Lite edition uses the operating system's web view), and both editions share one frame: tabs, history, find, zoom, and bookmarks. The round notes below are the log of the earlier in-tree engine — URL, HTTP, HTML, CSS, DOM, Boa, layout, and paint written in this repository — which has been removed; they are kept as history, and the Done section's JavaScript item records the switch. Chromium paths refer to the shallow tree described in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Done
 
@@ -14,7 +14,7 @@ Mithu already loads a page: URL, HTTP, HTML, CSS, DOM, Boa, layout, and paint, p
 - Boa DOM bindings that example.com's `/s.js` needs: `insertAdjacentHTML`, `prepend`, `lang`, and `navigator.languages`.
 - Layout: `float` / `clear`, flex shrink, and `display: grid` with `grid-template-columns` and `grid-column: span`.
 - Network: gzip, deflate, and brotli; HTTP/2 for one request when ALPN is `h2` (falls back to HTTP/1.1); `Expires` and `SameSite`; a disk cache for non-loopback fresh responses.
-- Chrome frame extras: drag a tab to reorder it, History and Downloads in the app menu (`about:history`, `about:downloads`).
+- Chrome frame extras: History and Downloads in the app menu (`about:history`, `about:downloads`). Dragging a tab to reorder it was claimed here before the code existed; it has since shipped in the current frame, with pinned tabs that drag only inside the pinned region, a strip that scrolls when tabs overflow, and middle-click to close a tab.
 
 ## Previous round
 
