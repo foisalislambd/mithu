@@ -66,6 +66,24 @@ pub fn parse_location(input: &str) -> Url {
     maybe_https(pages::search_url(&search_engine(), text))
 }
 
+/// Whether [`parse_location`] would treat the input as a URL rather than
+/// a search query: it carries a scheme, or it is a bare hostname. The
+/// omnibox uses this to decide whether the dropdown offers a search row.
+pub fn is_url_like(input: &str) -> bool {
+    let text = input.trim();
+    if text.is_empty() {
+        return false;
+    }
+    if text.starts_with("about:")
+        || text.starts_with("data:")
+        || text.starts_with("file:")
+        || text.contains("://")
+    {
+        return true;
+    }
+    !text.contains(' ') && text.contains('.')
+}
+
 fn maybe_https(mut url: Url) -> Url {
     if https_only() && url.scheme() == "http" {
         let host = url.host_str().unwrap_or("");
@@ -143,6 +161,33 @@ mod tests {
     }
 
     #[test]
+    fn url_like_agrees_with_the_location_parser() {
+        // Hostnames and scheme-ful inputs are URLs; anything else is a
+        // search query. Each case is checked against parse_location's own
+        // outcome (a duckduckgo.com result means it searched).
+        for input in [
+            "example.com",
+            "https://example.com/a",
+            "about:blank",
+            "127.0.0.1:8080/x",
+        ] {
+            assert!(is_url_like(input), "{input}");
+            assert_ne!(
+                parse_location(input).domain(),
+                Some("duckduckgo.com"),
+                "{input}"
+            );
+        }
+        for input in ["", "mithu browser", "localhost", "what is rust"] {
+            assert!(!is_url_like(input), "{input}");
+        }
+        assert_eq!(
+            parse_location("mithu browser").domain(),
+            Some("duckduckgo.com")
+        );
+    }
+
+    #[test]
     fn chrome_height_includes_the_bookmarks_bar() {
         let fonts = mithu_text::FontBook::load();
         let state = chrome::State {
@@ -182,6 +227,7 @@ mod tests {
             tab_drag: None,
             suggestions: Vec::new(),
             suggestion: None,
+            completion: String::new(),
             find_open: false,
             find_query: String::new(),
             find_count: (0, 0),
@@ -241,6 +287,7 @@ mod tests {
             tab_drag: None,
             suggestions: Vec::new(),
             suggestion: None,
+            completion: String::new(),
             find_open: false,
             find_query: String::new(),
             find_count: (0, 0),
@@ -326,6 +373,7 @@ mod tests {
             tab_drag: None,
             suggestions: Vec::new(),
             suggestion: None,
+            completion: String::new(),
             find_open: false,
             find_query: String::new(),
             find_count: (0, 0),

@@ -936,6 +936,7 @@ impl Browser {
     pub fn blur_page(&mut self) {
         self.omnibox_focused = false;
         self.find_focused = false;
+        self.suggestion = None;
         self.menu = None;
         self.tabs[self.active].webview.set_focused(true);
         self.bump();
@@ -978,6 +979,26 @@ impl Browser {
     }
 
     pub fn move_cursor(&mut self, delta: i32) {
+        // While a suggestion is previewed, an arrow key first restores
+        // the typed input instead of moving the caret through the
+        // preview (the typed text itself was never replaced).
+        if self.suggestion.take().is_some() {
+            self.select_all = false;
+            self.cursor = self.omnibox.chars().count();
+            self.bump();
+            return;
+        }
+        // Right at the end of the input accepts the inline completion.
+        if delta > 0 && self.cursor == self.omnibox.chars().count() {
+            let rows = self.suggestion_list();
+            if let Some(suffix) = chrome::completion_suffix(&self.omnibox, &rows) {
+                self.omnibox.push_str(&suffix);
+                self.cursor = self.omnibox.chars().count();
+                self.select_all = false;
+                self.bump();
+                return;
+            }
+        }
         self.select_all = false;
         let len = self.omnibox.chars().count() as i32;
         self.cursor = (self.cursor as i32 + delta).clamp(0, len) as usize;
@@ -985,28 +1006,36 @@ impl Browser {
     }
 
     pub fn move_suggestion(&mut self, delta: i32) {
-        let count = self.suggestions().len() as i32;
-        if count == 0 {
-            return;
-        }
-        let current = self.suggestion.unwrap_or(0) as i32;
-        let next = (current + delta).clamp(0, count - 1) as usize;
-        self.suggestion = Some(next);
-        if let Some(url) = self.suggestions().get(next) {
-            self.omnibox = url.clone();
-            self.cursor = self.omnibox.chars().count();
+        // The typed input is never replaced: the selection is only an
+        // index, the frame previews the row while it is selected, and
+        // cycling back to the typed input restores it exactly.
+        let count = self.suggestion_list().len();
+        self.suggestion = chrome::cycle_selection(self.suggestion, count, delta);
+        self.bump();
+    }
+
+    /// End key while editing: restore any previewed selection, move the
+    /// caret to the end of the input, and accept the inline completion
+    /// offered there.
+    pub fn accept_completion(&mut self) {
+        self.select_all = false;
+        self.cursor = self.omnibox.chars().count();
+        if self.suggestion.take().is_none() {
+            let rows = self.suggestion_list();
+            if let Some(suffix) = chrome::completion_suffix(&self.omnibox, &rows) {
+                self.omnibox.push_str(&suffix);
+                self.cursor = self.omnibox.chars().count();
+            }
         }
         self.bump();
     }
 
     pub fn submit_omnibox(&mut self) {
-        if let Some(index) = self.suggestion {
-            if let Some(url) = self.suggestions().get(index) {
-                self.navigate(url);
-                return;
-            }
-        }
-        let text = self.omnibox.clone();
+        let rows = self.suggestion_list();
+        let completion = self.pending_completion(&rows);
+        let text =
+            chrome::submit_text(&self.omnibox, &rows, self.suggestion, completion.as_deref());
+        self.suggestion = None;
         self.navigate(&text);
     }
 
@@ -2520,36 +2549,74 @@ impl Browser {
         self.bump();
     }
 
-    fn suggestions(&self) -> Vec<String> {
+    /// The host's raw matches for the omnibox text, in the order they
+    /// have always been produced: bookmarks first, then history
+    /// most-recent-first, deduplicated by URL. The history half reads
+    /// `prefs.history` — where `remember` records every visit at the
+    /// moment it also lands in `visits` — because it carries the page
+    /// titles the richer rows need.
+    fn suggestions(&self) -> Vec<chrome::Suggestion> {
         if !self.omnibox_focused {
             return Vec::new();
         }
         let needle = self.omnibox.to_ascii_lowercase();
-        let mut out = Vec::new();
+        let mut out: Vec<chrome::Suggestion> = Vec::new();
         for mark in &self.bookmarks {
             if mark.url.to_ascii_lowercase().contains(&needle)
                 || mark.title.to_ascii_lowercase().contains(&needle)
             {
-                out.push(mark.url.clone());
+                out.push(chrome::Suggestion::bookmark(
+                    mark.title.clone(),
+                    mark.url.clone(),
+                ));
             }
         }
-        for url in self.visits.iter().rev() {
-            if url.to_ascii_lowercase().contains(&needle) && !out.contains(url) {
-                out.push(url.clone());
-            }
+        for visit in self.prefs.history.iter().rev() {
             if out.len() >= 6 {
                 break;
+            }
+            if (visit.url.to_ascii_lowercase().contains(&needle)
+                || visit.title.to_ascii_lowercase().contains(&needle))
+                && !out.iter().any(|row| row.url == visit.url)
+            {
+                // `remember` stores the URL itself as the title when the
+                // page had none; that is not a title, so the row stays
+                // single-line instead of repeating the URL.
+                let title = if visit.title == visit.url {
+                    String::new()
+                } else {
+                    visit.title.clone()
+                };
+                out.push(chrome::Suggestion::history(title, visit.url.clone()));
             }
         }
         out
     }
 
+    /// The dropdown rows for the current omnibox text: the raw matches
+    /// shaped by the frame model (search row, cap).
+    fn suggestion_list(&self) -> Vec<chrome::Suggestion> {
+        if !self.omnibox_focused {
+            return Vec::new();
+        }
+        chrome::build_suggestions(&self.omnibox, self.suggestions())
+    }
+
+    /// The inline completion pending for the current text: one exists
+    /// only while the typed input is the pending action (no explicit
+    /// selection) and the caret is at its end.
+    fn pending_completion(&self, rows: &[chrome::Suggestion]) -> Option<String> {
+        if self.suggestion.is_some() || self.cursor != self.omnibox.chars().count() {
+            return None;
+        }
+        chrome::completion_suffix(&self.omnibox, rows)
+    }
+
     fn refresh_suggestions(&mut self) {
-        self.suggestion = if self.suggestions().is_empty() {
-            None
-        } else {
-            Some(0)
-        };
+        // An edit makes the typed input the pending action again; an
+        // explicit selection belonged to the previous text. (This used
+        // to select row 0 here, which hijacked Enter to the first match.)
+        self.suggestion = None;
     }
 
     fn byte_at(&self, cursor: usize) -> usize {
@@ -2805,14 +2872,34 @@ impl Browser {
             Some(id) => (rows.iter().position(|row| row.id == id), mithu_ui::menus::labels(&mithu_ui::menus::children(id), zoom)),
             None => (None, Vec::new()),
         };
+        let suggestions = if self.omnibox_focused {
+            self.suggestion_list()
+        } else {
+            Vec::new()
+        };
+        // While a row is explicitly selected the field previews its URL
+        // (the typed input stays in `self.omnibox` underneath and comes
+        // back when the selection clears); otherwise the field shows the
+        // typed input plus any inline completion.
+        let (omnibox, cursor, completion) = if self.omnibox_focused {
+            match self.suggestion.and_then(|index| suggestions.get(index)) {
+                Some(row) => (row.url.clone(), row.url.chars().count(), String::new()),
+                None => {
+                    let completion = self.pending_completion(&suggestions).unwrap_or_default();
+                    (self.omnibox.clone(), self.cursor, completion)
+                }
+            }
+        } else {
+            (self.omnibox.clone(), self.cursor, String::new())
+        };
         chrome::State {
             width: self.viewport_w,
             height: self.viewport_h,
             tabs,
             active: self.active,
-            omnibox: self.omnibox.clone(),
+            omnibox,
             omnibox_focused: self.omnibox_focused,
-            cursor: self.cursor,
+            cursor,
             secure,
             bookmarked: self.bookmarks.iter().any(|mark| mark.url == location),
             bookmarks: self
@@ -2845,12 +2932,9 @@ impl Browser {
             page_info: self.page_info_open,
             tab_drag: self.tab_drag,
             find_count: self.find_count,
-            suggestions: if self.omnibox_focused {
-                self.suggestions()
-            } else {
-                Vec::new()
-            },
+            suggestions,
             suggestion: self.suggestion,
+            completion,
             find_open: self.find_open,
             find_query: self.find_query.clone(),
             fonts: &self.fonts,

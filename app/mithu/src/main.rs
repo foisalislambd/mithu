@@ -677,6 +677,7 @@ fn on_key(session: &mut Session, event: winit::event::KeyEvent) -> Vec<UiAction>
         Key::Named(NamedKey::ArrowUp) if focused => session.browser.move_suggestion(-1),
         Key::Named(NamedKey::ArrowLeft) if focused && !alt => session.browser.move_cursor(-1),
         Key::Named(NamedKey::ArrowRight) if focused && !alt => session.browser.move_cursor(1),
+        Key::Named(NamedKey::End) if focused => session.browser.accept_completion(),
         Key::Named(NamedKey::ArrowLeft) if alt => session.browser.back(),
         Key::Named(NamedKey::ArrowRight) if alt => session.browser.forward(),
         Key::Named(NamedKey::ArrowDown) if !focused => session.browser.scroll_by(64.0),

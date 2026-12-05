@@ -282,8 +282,15 @@ pub struct State<'a> {
     /// In-progress tab drag, mirrored from the host so the strip can paint
     /// the dragged tab under the pointer.
     pub tab_drag: Option<TabDrag>,
-    pub suggestions: Vec<String>,
+    pub suggestions: Vec<Suggestion>,
+    /// Explicitly chosen suggestion row (arrow keys or a hover does not
+    /// count — only the keyboard selection is stored here). `None` means
+    /// the pending action is the typed input itself, which is Chromium's
+    /// default: Enter then submits what the user typed, never row 0.
     pub suggestion: Option<usize>,
+    /// Inline-autocomplete suffix for the typed omnibox text, painted as
+    /// selected text after it. Empty when there is no completion.
+    pub completion: String,
     pub find_open: bool,
     pub find_query: String,
     /// Latest find result as (current match, total matches), 1-based current.
@@ -308,6 +315,184 @@ impl State<'_> {
     }
 }
 
+/// What a suggestion row offers when it is chosen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SuggestionKind {
+    History,
+    Bookmark,
+    /// Search the typed text with the configured engine. The row's `url`
+    /// holds the query text itself; submitting it runs the text through
+    /// the same location parser as typed input, which performs the search.
+    Search,
+}
+
+/// One omnibox suggestion row. `title` is the page title when the host
+/// knows one; a host that only has the URL leaves it empty and the row
+/// paints as a single line. Titles are never invented here.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Suggestion {
+    pub title: String,
+    pub url: String,
+    pub kind: SuggestionKind,
+}
+
+impl Suggestion {
+    pub fn history(title: String, url: String) -> Suggestion {
+        Suggestion {
+            title,
+            url,
+            kind: SuggestionKind::History,
+        }
+    }
+
+    pub fn bookmark(title: String, url: String) -> Suggestion {
+        Suggestion {
+            title,
+            url,
+            kind: SuggestionKind::Bookmark,
+        }
+    }
+
+    /// The "search for this text" row for a query that is not URL-like.
+    pub fn search(query: &str) -> Suggestion {
+        Suggestion {
+            title: String::new(),
+            url: query.to_string(),
+            kind: SuggestionKind::Search,
+        }
+    }
+
+    /// The row's main line: the title when there is one, else the URL
+    /// (for a search row, the query text).
+    pub fn primary(&self) -> &str {
+        if self.title.is_empty() {
+            &self.url
+        } else {
+            &self.title
+        }
+    }
+
+    /// The row's dimmed second line, when the row has one: the URL under
+    /// a title, or the engine the search row will use.
+    pub fn secondary(&self) -> Option<String> {
+        match self.kind {
+            SuggestionKind::Search => Some(format!("Search {}", crate::search_engine_label())),
+            _ if !self.title.is_empty() => Some(self.url.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether the row paints two lines. This is the single input to the
+    /// row geometry, so paint and hit-testing always agree.
+    fn two_line(&self) -> bool {
+        self.kind == SuggestionKind::Search || !self.title.is_empty()
+    }
+}
+
+/// Maximum rows in the omnibox dropdown, the cap both hosts have always
+/// applied to their match lists.
+pub const MAX_SUGGESTIONS: usize = 6;
+
+/// Assemble the dropdown rows for `typed` from the host's matches. The
+/// matches keep the order the host produced (bookmarks first, then
+/// history most-recent-first). When the typed text is not URL-like, a
+/// search row leads the list — it states what Enter will do with the
+/// input — and the whole list is capped at [`MAX_SUGGESTIONS`].
+pub fn build_suggestions(typed: &str, matches: Vec<Suggestion>) -> Vec<Suggestion> {
+    let mut rows = Vec::with_capacity(matches.len() + 1);
+    let query = typed.trim();
+    if !query.is_empty() && !crate::is_url_like(query) {
+        rows.push(Suggestion::search(query));
+    }
+    rows.extend(matches);
+    rows.truncate(MAX_SUGGESTIONS);
+    rows
+}
+
+/// The inline-autocomplete suffix for `typed`: the remainder of the
+/// first history or bookmark row whose URL — or its host-and-path part
+/// with the scheme stripped — extends the typed text. The match is a
+/// case-insensitive prefix, as in Chromium. `None` when no row extends
+/// the input (or the input is a search query, which never completes).
+pub fn completion_suffix(typed: &str, rows: &[Suggestion]) -> Option<String> {
+    if typed.is_empty() || typed.contains(' ') {
+        return None;
+    }
+    for row in rows {
+        if row.kind == SuggestionKind::Search {
+            continue;
+        }
+        for candidate in [row.url.as_str(), strip_scheme(&row.url)] {
+            if let Some(suffix) = extension_of(typed, candidate) {
+                return Some(suffix);
+            }
+        }
+    }
+    None
+}
+
+fn strip_scheme(url: &str) -> &str {
+    url.strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url)
+}
+
+/// `candidate`'s remainder when it starts with `typed` (ASCII
+/// case-insensitive) and is longer; `None` otherwise.
+fn extension_of(typed: &str, candidate: &str) -> Option<String> {
+    let mut rest = candidate.chars();
+    for want in typed.chars() {
+        match rest.next() {
+            Some(got) if got.eq_ignore_ascii_case(&want) => {}
+            _ => return None,
+        }
+    }
+    let suffix: String = rest.collect();
+    if suffix.is_empty() {
+        None
+    } else {
+        Some(suffix)
+    }
+}
+
+/// Advance the explicit suggestion selection the way Chromium's arrow
+/// keys do: the typed input (reported as `None`) sits above row 0, Down
+/// steps typed → row 0 → … → last row → typed, and Up runs the same
+/// cycle backwards. With no rows there is never a selection.
+pub fn cycle_selection(selection: Option<usize>, count: usize, delta: i32) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    let positions = count as i32 + 1;
+    let current = selection.map(|index| index as i32 + 1).unwrap_or(0);
+    let next = (current + delta).rem_euclid(positions);
+    if next == 0 {
+        None
+    } else {
+        Some((next - 1) as usize)
+    }
+}
+
+/// The text Enter submits. An explicit selection wins and submits its
+/// row (a search row submits the query text, which the location parser
+/// turns into a search). With no selection the typed input is submitted
+/// as-is — never the first row — with any inline completion accepted.
+pub fn submit_text(
+    typed: &str,
+    rows: &[Suggestion],
+    selection: Option<usize>,
+    completion: Option<&str>,
+) -> String {
+    if let Some(index) = selection {
+        if let Some(row) = rows.get(index) {
+            return row.url.clone();
+        }
+    }
+    match completion {
+        Some(suffix) if !suffix.is_empty() => format!("{typed}{suffix}"),
+        _ => typed.to_string(),
+    }
+}
 /// Pointer travel (DIP) before a pressed tab becomes a drag.
 const TAB_DRAG_THRESHOLD: f32 = 8.0;
 
@@ -541,6 +726,13 @@ pub fn paint(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
         tool_icon(pixels, width, height, state, tools.home, Kind::Home, true);
     }
 
+    // The bookmarks bar paints before the suggestion card: the dropdown
+    // hangs over the bar, and its card must cover the chips there (the
+    // rows themselves paint later, with the other overlays).
+    if state.bookmarks_open {
+        paint_bookmarks(pixels, width, height, state);
+    }
+
     let popup_open = state.omnibox_focused && !state.suggestions.is_empty();
     if popup_open {
         suggestions_card(pixels, width, height, state, tools.address);
@@ -551,9 +743,6 @@ pub fn paint(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     tool_icon(pixels, width, height, state, tools.profile, Kind::Avatar, true);
     tool_icon(pixels, width, height, state, tools.menu, Kind::Menu, true);
 
-    if state.bookmarks_open {
-        paint_bookmarks(pixels, width, height, state);
-    }
     if state.ntp {
         paint_ntp(pixels, width, height, state);
     }
@@ -881,6 +1070,46 @@ fn paint_omnibox(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>,
         draw_text_fade(pixels, width, height, state.fonts, text_left, baseline, OMNIBOX_FONT, p.text_secondary, &placeholder, text_left, text_right, dip(18.0));
     } else if state.omnibox_focused {
         draw_text_fade(pixels, width, height, state.fonts, text_left, baseline, OMNIBOX_FONT, p.text, shown, text_left, text_right, dip(18.0));
+        // The inline completion is painted as selected text: the typed
+        // part stays plain, the suffix sits on the tonal selection wash,
+        // and the caret stays at the boundary between them. It only
+        // shows while the typed input is the pending action and the
+        // caret is at its end.
+        let completion = if state.suggestion.is_none() && state.cursor == shown.chars().count() {
+            state.completion.as_str()
+        } else {
+            ""
+        };
+        if !completion.is_empty() {
+            let suffix_x = text_left + text_width(state.fonts, shown, OMNIBOX_FONT);
+            let suffix_w = text_width(state.fonts, completion, OMNIBOX_FONT);
+            if suffix_x < text_right {
+                fill_rect(
+                    pixels,
+                    width,
+                    height,
+                    suffix_x.round(),
+                    (cy - dip(9.0)).round(),
+                    suffix_w.min(text_right - suffix_x),
+                    dip(18.0),
+                    p.tonal,
+                );
+                draw_text_fade(
+                    pixels,
+                    width,
+                    height,
+                    state.fonts,
+                    suffix_x,
+                    baseline,
+                    OMNIBOX_FONT,
+                    p.text,
+                    completion,
+                    suffix_x,
+                    text_right,
+                    dip(18.0),
+                );
+            }
+        }
         let caret = text_left + text_width(state.fonts, &shown.chars().take(state.cursor).collect::<String>(), OMNIBOX_FONT);
         if caret < text_right {
             fill_rect(pixels, width, height, caret.round(), (cy - dip(9.0)).round(), dip(1.0).max(1.0), dip(18.0), p.text);
@@ -1040,9 +1269,10 @@ pub fn hit(state: &State<'_>, x: f32, y: f32) -> Hit {
     if state.omnibox_focused && !state.suggestions.is_empty() {
         let rect = suggestion_rows_rect(state, tools.address);
         if rect.contains(x, y) {
-            let index = ((y - rect.y) / dip(MENU_ROW)).floor() as isize;
-            if index >= 0 && (index as usize) < state.suggestions.len() {
-                return Hit::Suggestion(index as usize);
+            for index in 0..state.suggestions.len() {
+                if suggestion_row_rect(state, tools.address, index).contains(x, y) {
+                    return Hit::Suggestion(index);
+                }
             }
             return Hit::Panel;
         }
@@ -1208,6 +1438,7 @@ fn shallow<'a>(state: &State<'a>) -> State<'a> {
         tab_drag: None,
         suggestions: Vec::new(),
         suggestion: None,
+        completion: String::new(),
         find_open: false,
         find_query: String::new(),
         find_count: (0, 0),
@@ -1559,10 +1790,53 @@ fn chevron(pixels: &mut [u32], width: u32, height: u32, cell: Rect, dir: Dir, co
     stroke_path(pixels, width, height, b, dip(1.5).max(1.0), color);
 }
 
-fn suggestion_rows_rect(state: &State<'_>, address: Rect) -> Rect {
-    Rect { x: address.x, y: address.bottom() + dip(4.0), w: address.w, h: state.suggestions.len() as f32 * dip(MENU_ROW) }
+/// Height (DIP) of a two-line suggestion row: the 14px primary line
+/// over the 12px secondary line, padded. Single-line rows keep the
+/// menu row height the dropdown has always used.
+const SUGGESTION_ROW_TWO_LINE: f32 = 48.0;
+
+fn suggestion_row_height(row: &Suggestion) -> f32 {
+    if row.two_line() {
+        SUGGESTION_ROW_TWO_LINE
+    } else {
+        MENU_ROW
+    }
 }
 
+/// The rect of suggestion row `index`. Row heights are the dropdown's
+/// single geometry source: paint and hit-testing both lay rows out
+/// through here, so a click always lands on the row it was painted on.
+fn suggestion_row_rect(state: &State<'_>, address: Rect, index: usize) -> Rect {
+    let mut y = address.bottom() + dip(4.0);
+    for row in state.suggestions.iter().take(index) {
+        y += dip(suggestion_row_height(row));
+    }
+    let h = state
+        .suggestions
+        .get(index)
+        .map(|row| dip(suggestion_row_height(row)))
+        .unwrap_or(0.0);
+    Rect {
+        x: address.x,
+        y,
+        w: address.w,
+        h,
+    }
+}
+
+fn suggestion_rows_rect(state: &State<'_>, address: Rect) -> Rect {
+    let h: f32 = state
+        .suggestions
+        .iter()
+        .map(|row| dip(suggestion_row_height(row)))
+        .sum();
+    Rect {
+        x: address.x,
+        y: address.bottom() + dip(4.0),
+        w: address.w,
+        h,
+    }
+}
 fn suggestions_card(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>, address: Rect) {
     let p = pal();
     let rows = suggestion_rows_rect(state, address);
@@ -1570,26 +1844,105 @@ fn suggestions_card(pixels: &mut [u32], width: u32, height: u32, state: &State<'
     elevated(pixels, width, height, card, address.h / 2.0, p.popup);
 }
 
-fn paint_suggestions(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>, address: Rect) {
+fn paint_suggestions(
+    pixels: &mut [u32],
+    width: u32,
+    height: u32,
+    state: &State<'_>,
+    address: Rect,
+) {
     let p = pal();
-    let rows = suggestion_rows_rect(state, address);
-    fill_rect(pixels, width, height, address.x + dip(16.0), address.bottom(), address.w - dip(32.0), dip(1.0).max(1.0), p.divider);
-    let row_h = dip(MENU_ROW);
+    fill_rect(
+        pixels,
+        width,
+        height,
+        address.x + dip(16.0),
+        address.bottom(),
+        address.w - dip(32.0),
+        dip(1.0).max(1.0),
+        p.divider,
+    );
     for (index, suggestion) in state.suggestions.iter().enumerate() {
-        let row = Rect { x: rows.x, y: rows.y + index as f32 * row_h, w: rows.w, h: row_h };
+        let row = suggestion_row_rect(state, address, index);
         if state.suggestion == Some(index) || row.contains(state.pointer.0, state.pointer.1) {
-            fill_rect_alpha(pixels, width, height, row.x, row.y, row.w, row.h, p.ink.0, p.ink.1);
+            fill_rect_alpha(
+                pixels, width, height, row.x, row.y, row.w, row.h, p.ink.0, p.ink.1,
+            );
         }
         let cy = row.y + row.h / 2.0;
         let icon = dip(LOCATION_ICON);
-        let looks_url = suggestion.contains('.') && !suggestion.contains(' ');
-        let kind = if looks_url { Kind::Globe } else { Kind::Search };
-        icons::blit(pixels, width, height, (row.x + dip(LEADING_EDGE) + (dip(PAGE_INFO_BUTTON) - icon) / 2.0).round(), (cy - icon / 2.0).round(), icon, kind, p.text_secondary);
+        // One glyph per kind, in the frame's existing icon language: the
+        // clock for history, the filled star (in the primary colour, as
+        // in the omnibox itself) for bookmarks, the magnifier for search.
+        let (kind, color) = match suggestion.kind {
+            SuggestionKind::History => (Kind::History, p.text_secondary),
+            SuggestionKind::Bookmark => (Kind::StarFilled, p.primary),
+            SuggestionKind::Search => (Kind::Search, p.text_secondary),
+        };
+        icons::blit(
+            pixels,
+            width,
+            height,
+            (row.x + dip(LEADING_EDGE) + (dip(PAGE_INFO_BUTTON) - icon) / 2.0).round(),
+            (cy - icon / 2.0).round(),
+            icon,
+            kind,
+            color,
+        );
         let left = row.x + dip(LEADING_EDGE + PAGE_INFO_BUTTON + 6.0);
-        draw_text_fade(pixels, width, height, state.fonts, left, text_baseline(cy, OMNIBOX_FONT), OMNIBOX_FONT, p.text, suggestion, left, row.right() - dip(16.0), dip(16.0));
+        let right = row.right() - dip(16.0);
+        match suggestion.secondary() {
+            Some(secondary) => {
+                let title_cy = row.y + dip(15.0);
+                draw_text_fade(
+                    pixels,
+                    width,
+                    height,
+                    state.fonts,
+                    left,
+                    text_baseline(title_cy, OMNIBOX_FONT),
+                    OMNIBOX_FONT,
+                    p.text,
+                    suggestion.primary(),
+                    left,
+                    right,
+                    dip(16.0),
+                );
+                let url_cy = row.y + dip(33.0);
+                draw_text_fade(
+                    pixels,
+                    width,
+                    height,
+                    state.fonts,
+                    left,
+                    text_baseline(url_cy, UI_FONT),
+                    UI_FONT,
+                    p.text_secondary,
+                    &secondary,
+                    left,
+                    right,
+                    dip(16.0),
+                );
+            }
+            None => {
+                draw_text_fade(
+                    pixels,
+                    width,
+                    height,
+                    state.fonts,
+                    left,
+                    text_baseline(cy, OMNIBOX_FONT),
+                    OMNIBOX_FONT,
+                    p.text,
+                    suggestion.primary(),
+                    left,
+                    right,
+                    dip(16.0),
+                );
+            }
+        }
     }
 }
-
 fn tab_search_rect(state: &State<'_>, anchor: Rect) -> Rect {
     let w = dip(320.0);
     let h = dip(16.0) + state.tabs.len().max(1) as f32 * dip(MENU_ROW);
@@ -2442,6 +2795,7 @@ mod tests {
                 tab_drag: None,
                 suggestions: Vec::new(),
                 suggestion: None,
+                completion: String::new(),
                 find_open: false,
                 find_query: String::new(),
                 find_count: (0, 0),
@@ -2805,6 +3159,270 @@ mod tests {
         assert!(TabDrag::begin(&state, 1, 100.0).is_none());
     }
 
+    fn sample_matches() -> Vec<Suggestion> {
+        vec![
+            Suggestion::bookmark(
+                "GitHub - foisalislambd/mithu".into(),
+                "https://github.com/foisalislambd/mithu".into(),
+            ),
+            Suggestion::history(
+                "Git - Wikipedia".into(),
+                "https://en.wikipedia.org/wiki/Git".into(),
+            ),
+            Suggestion::history(String::new(), "https://git-scm.com/docs".into()),
+        ]
+    }
+
+    #[test]
+    fn suggestion_rows_lead_with_a_search_row_for_a_query() {
+        let rows = build_suggestions("git", sample_matches());
+        assert_eq!(rows.len(), 4);
+        // The search row leads: it states what Enter does with the input.
+        assert_eq!(rows[0].kind, SuggestionKind::Search);
+        assert_eq!(rows[0].primary(), "git");
+        assert_eq!(
+            rows[0].secondary(),
+            Some(format!("Search {}", crate::search_engine_label()))
+        );
+        // The host's matches follow in the order they were produced.
+        assert_eq!(rows[1].kind, SuggestionKind::Bookmark);
+        assert_eq!(rows[2].kind, SuggestionKind::History);
+        assert_eq!(rows[3].kind, SuggestionKind::History);
+    }
+
+    #[test]
+    fn suggestion_rows_skip_the_search_row_for_url_like_input() {
+        for typed in ["example.com", "https://git", "about:blank"] {
+            let rows = build_suggestions(typed, sample_matches());
+            assert_eq!(rows.len(), 3, "{typed}");
+            assert!(
+                rows.iter().all(|row| row.kind != SuggestionKind::Search),
+                "{typed}"
+            );
+        }
+        // Empty input gets no search row either.
+        assert_eq!(build_suggestions("", sample_matches()).len(), 3);
+        assert_eq!(build_suggestions("  ", sample_matches()).len(), 3);
+    }
+
+    #[test]
+    fn suggestion_rows_are_capped_at_the_menu_cap() {
+        let many: Vec<Suggestion> = (0..8)
+            .map(|i| Suggestion::history(String::new(), format!("https://site{i}.example.com/")))
+            .collect();
+        let rows = build_suggestions("git", many);
+        assert_eq!(rows.len(), MAX_SUGGESTIONS);
+        assert_eq!(rows[0].kind, SuggestionKind::Search);
+        assert_eq!(rows[1].url, "https://site0.example.com/");
+        assert_eq!(rows[5].url, "https://site4.example.com/");
+    }
+
+    #[test]
+    fn suggestion_lines_come_from_the_title_then_the_url() {
+        let titled = Suggestion::history(
+            "Git - Wikipedia".into(),
+            "https://en.wikipedia.org/wiki/Git".into(),
+        );
+        assert_eq!(titled.primary(), "Git - Wikipedia");
+        assert_eq!(
+            titled.secondary().as_deref(),
+            Some("https://en.wikipedia.org/wiki/Git")
+        );
+        // A host that never learned the title leaves it empty: the row is
+        // a single line showing the URL, never an invented title.
+        let bare = Suggestion::history(String::new(), "https://git-scm.com/docs".into());
+        assert_eq!(bare.primary(), "https://git-scm.com/docs");
+        assert_eq!(bare.secondary(), None);
+        let mark = Suggestion::bookmark("Docs".into(), "https://example.com/docs".into());
+        assert_eq!(mark.primary(), "Docs");
+        assert_eq!(
+            mark.secondary().as_deref(),
+            Some("https://example.com/docs")
+        );
+    }
+
+    #[test]
+    fn completion_suffix_extends_the_first_matching_row() {
+        let rows = build_suggestions("git", sample_matches());
+        // The bookmark's host extends the input (the search row is skipped).
+        assert_eq!(
+            completion_suffix("git", &rows).as_deref(),
+            Some("hub.com/foisalislambd/mithu")
+        );
+        assert_eq!(
+            completion_suffix("gith", &rows).as_deref(),
+            Some("ub.com/foisalislambd/mithu")
+        );
+        // Case does not matter, and a scheme-ful input completes against
+        // the full URL instead.
+        assert_eq!(
+            completion_suffix("GIT", &rows).as_deref(),
+            Some("hub.com/foisalislambd/mithu")
+        );
+        assert_eq!(
+            completion_suffix("https://git", &rows).as_deref(),
+            Some("hub.com/foisalislambd/mithu")
+        );
+        // Rejections: no row extends the input, the input is a query with
+        // a space, the input is empty, or the input already is the whole
+        // host (nothing left to complete).
+        assert_eq!(completion_suffix("xyz", &rows), None);
+        assert_eq!(completion_suffix("git hub", &rows), None);
+        assert_eq!(completion_suffix("", &rows), None);
+        let exact = vec![Suggestion::history(
+            String::new(),
+            "https://github.com/".into(),
+        )];
+        assert_eq!(completion_suffix("github.com/", &exact), None);
+        assert_eq!(
+            completion_suffix("github.com", &exact).as_deref(),
+            Some("/")
+        );
+        // Search rows never complete.
+        let only_search = vec![Suggestion::search("git")];
+        assert_eq!(completion_suffix("git", &only_search), None);
+    }
+
+    #[test]
+    fn selection_cycles_through_the_typed_input() {
+        // Down: typed -> row 0 -> row 1 -> row 2 -> typed (wraps).
+        let mut selection = None;
+        for want in [Some(0), Some(1), Some(2), None, Some(0)] {
+            selection = cycle_selection(selection, 3, 1);
+            assert_eq!(selection, want);
+        }
+        // Up runs the same cycle backwards.
+        assert_eq!(cycle_selection(None, 3, -1), Some(2));
+        assert_eq!(cycle_selection(Some(0), 3, -1), None);
+        assert_eq!(cycle_selection(Some(2), 3, -1), Some(1));
+        // No rows, no selection, whatever the key.
+        assert_eq!(cycle_selection(None, 0, 1), None);
+        assert_eq!(cycle_selection(Some(0), 0, -1), None);
+    }
+
+    #[test]
+    fn submit_text_never_hijacks_enter_to_the_first_row() {
+        let rows = build_suggestions("git", sample_matches());
+        // No explicit selection: Enter submits the typed input itself,
+        // even though rows exist — this is the audit's headline fix.
+        assert_eq!(submit_text("git", &rows, None, None), "git");
+        // An accepted inline completion is part of the typed input.
+        assert_eq!(
+            submit_text("git", &rows, None, Some("hub.com")),
+            "github.com"
+        );
+        // An explicit selection submits its row: the bookmark's URL, and
+        // the search row submits the query (which the parser searches).
+        assert_eq!(
+            submit_text("git", &rows, Some(1), None),
+            "https://github.com/foisalislambd/mithu"
+        );
+        assert_eq!(submit_text("git", &rows, Some(0), None), "git");
+        // A stale selection falls back to the typed input.
+        assert_eq!(submit_text("git", &rows, Some(9), None), "git");
+    }
+
+    #[test]
+    fn suggestion_hit_testing_matches_the_painted_rows() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1280.0, 720.0, false);
+        state.omnibox_focused = true;
+        state.omnibox = "git".into();
+        state.cursor = 3;
+        state.suggestions = build_suggestions("git", sample_matches());
+        begin_paint(&state);
+        let tools = toolbar(state.width, state.scale, state.show_home);
+        // Two-line rows (search, bookmark, titled history) are taller
+        // than the single-line row (title-less history).
+        let heights: Vec<f32> = (0..4)
+            .map(|i| suggestion_row_rect(&state, tools.address, i).h)
+            .collect();
+        assert_eq!(heights, vec![dip(48.0), dip(48.0), dip(48.0), dip(32.0)]);
+        let total = suggestion_rows_rect(&state, tools.address);
+        assert_eq!(total.h, dip(48.0 * 3.0 + 32.0));
+        // Every row's centre hit-tests to that row, and the seam between
+        // two rows splits them exactly.
+        for index in 0..4 {
+            let row = suggestion_row_rect(&state, tools.address, index);
+            let (cx, cy) = row.center();
+            assert_eq!(hit(&state, cx, cy), Hit::Suggestion(index), "row {index}");
+        }
+        let first = suggestion_row_rect(&state, tools.address, 0);
+        let second = suggestion_row_rect(&state, tools.address, 1);
+        assert_eq!(
+            hit(&state, first.x + 40.0, first.bottom() - 1.0),
+            Hit::Suggestion(0)
+        );
+        assert_eq!(
+            hit(&state, second.x + 40.0, second.y + 1.0),
+            Hit::Suggestion(1)
+        );
+        // Below the last row the dropdown is over: the page takes over.
+        assert_eq!(
+            hit(&state, total.x + 40.0, total.bottom() + 30.0),
+            Hit::Content
+        );
+    }
+
+    #[test]
+    fn suggestion_card_covers_the_bookmarks_bar_it_hangs_over() {
+        let fonts = FontBook::bundled();
+        let (w, h) = (1280u32, 720u32);
+        let render = |bookmarks_open: bool| {
+            let mut state = test_state(&fonts, w as f32, h as f32, false);
+            state.omnibox_focused = true;
+            state.omnibox = "git".into();
+            state.cursor = 3;
+            state.suggestions = build_suggestions("git", sample_matches());
+            state.bookmarks = vec![("Wikipedia".into(), "https://wikipedia.org".into())];
+            state.bookmarks_open = bookmarks_open;
+            let mut pixels = vec![0u32; (w * h) as usize];
+            paint(&mut pixels, w, h, &state);
+            pixels
+        };
+        let open = render(true);
+        let closed = render(false);
+        // Inside the dropdown the two renders agree pixel for pixel: the
+        // card fully covers the bar chips behind it.
+        let tools = toolbar(1280.0, 1.0, true);
+        let mut state = test_state(&fonts, 1280.0, 720.0, false);
+        state.suggestions = build_suggestions("git", sample_matches());
+        begin_paint(&state);
+        let rows = suggestion_rows_rect(&state, tools.address);
+        for y in rows.y as u32..rows.bottom() as u32 {
+            for x in rows.x as u32..rows.right() as u32 {
+                assert_eq!(
+                    open[(y * w + x) as usize],
+                    closed[(y * w + x) as usize],
+                    "pixel {x},{y}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn completion_paints_only_at_the_end_of_the_typed_text() {
+        let fonts = FontBook::bundled();
+        let (w, h) = (1280u32, 720u32);
+        let render = |completion: &str, cursor: usize, selection: Option<usize>| {
+            let mut state = test_state(&fonts, w as f32, h as f32, false);
+            state.omnibox_focused = true;
+            state.omnibox = "git".into();
+            state.cursor = cursor;
+            state.completion = completion.into();
+            state.suggestion = selection;
+            let mut pixels = vec![0u32; (w * h) as usize];
+            paint(&mut pixels, w, h, &state);
+            pixels
+        };
+        let plain = render("", 3, None);
+        // A completion at the end of the input paints the selected suffix.
+        assert_ne!(render("hub.com", 3, None), plain);
+        // Mid-text, or while a row is explicitly selected, it does not
+        // (each compared against the same caret/selection without one).
+        assert_eq!(render("hub.com", 1, None), render("", 1, None));
+        assert_eq!(render("hub.com", 3, Some(0)), render("", 3, Some(0)));
+    }
     #[test]
     fn strip_layout_shifts_neighbours_while_dragging() {
         let fonts = FontBook::bundled();
