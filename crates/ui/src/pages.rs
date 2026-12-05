@@ -1231,6 +1231,10 @@ html[data-theme="dark"] .htime {{ color:#9aa0a6; }}
 td .fav {{ width:16px; height:16px; border-radius:4px; font-size:9px; display:inline-grid; margin-right:8px; vertical-align:middle; }}
 td .fav img {{ inset:1px; width:14px; height:14px; }}
 .dl svg {{ width:24px; height:24px; flex:none; stroke:var(--accent); fill:none; stroke-width:2; }}
+.editor {{ display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 0 12px; border-top:1px solid var(--line); }}
+.editor .text {{ flex:1; min-width:160px; }}
+.editor textarea {{ flex:1 1 100%; min-height:84px; background:var(--field); border:0; border-radius:4px; padding:8px 10px; resize:vertical; }}
+input[type="radio"] {{ width:18px; height:18px; accent-color:var(--accent); flex:none; }}
 </style>
 </head>
 <body>
@@ -1269,6 +1273,10 @@ function go(op, params, back) {{
     url += "&" + encodeURIComponent(key) + "=" + encodeURIComponent(params[key]);
   }});
   location.href = url;
+}}
+function toggleEditor(id) {{
+  var node = document.getElementById(id);
+  if (node) node.classList.toggle("hidden");
 }}
 </script>
 <p style="display:none">Mithu {version}</p>
@@ -1473,7 +1481,7 @@ fn you_card(prefs: &Prefs) -> String {
     let avatar = crate::icons::Kind::Avatar.svg().replacen("<svg", "<svg class=\"markimg\" aria-hidden=\"true\"", 1);
     format!(
         "<div class=\"card\"><div class=\"row\">{avatar}<div class=\"grow\">{name}<small>Local profile on this computer. Not an account.</small></div></div>
-<div class=\"row\"><div class=\"grow\">Customize profile</div><button class=\"btn quiet\" onclick=\"go('set', {{key:'name', value: prompt('Profile name', '{name}') || '{name}'}}, 'mithu://settings/you')\">Edit</button></div>
+<div class=\"row\"><div class=\"grow\">Customize profile</div><input class=\"text\" value=\"{name}\" aria-label=\"Profile name\" onchange=\"go('set', {{key:'name', value:this.value}}, 'mithu://settings/you')\"></div>
 <div class=\"row\"><div class=\"grow\">Import bookmarks</div><a href=\"mithu://bookmarks\">Open</a></div></div>",
         name = esc(&prefs.name),
         avatar = avatar,
@@ -1540,7 +1548,8 @@ fn search_card(prefs: &Prefs) -> String {
         "<div class=\"card\"><div class=\"row\"><div class=\"grow\">Default search engine<small>Used by the address bar and the new tab when the text is not a site name.</small></div>
 <select onchange=\"go('set', {{key:'search', value:this.value}}, 'mithu://settings/search')\">{}</select></div>
 <div class=\"row\"><div class=\"grow\">Manage search engines<small>Add an https address that contains %s where the query goes.</small></div>
-<button class=\"btn quiet\" onclick=\"go('engine-add', {{key: prompt('Engine name') || '', value: prompt('https address with %s') || ''}}, 'mithu://settings/search')\">Add</button></div>
+<button class=\"btn quiet\" onclick=\"toggleEditor('engine-add')\">Add</button></div>
+<div class=\"editor hidden\" id=\"engine-add\"><input class=\"text\" id=\"engine-name\" placeholder=\"Name\" aria-label=\"Engine name\"><input class=\"text\" id=\"engine-template\" placeholder=\"https://example.com/search?q=%s\" aria-label=\"Search address\"><button class=\"btn\" onclick=\"go('engine-add', {{key: document.getElementById('engine-name').value, value: document.getElementById('engine-template').value}}, 'mithu://settings/search')\">Save</button><button class=\"btn quiet\" onclick=\"toggleEditor('engine-add')\">Cancel</button></div>
 {rows}</div>",
         options(&refs, &prefs.search),
         rows = rows,
@@ -1571,7 +1580,8 @@ fn startup_card(prefs: &Prefs) -> String {
         "<div class=\"card\"><div class=\"row\"><div class=\"grow\">Open on launch</div>
 <select onchange=\"go('set', {{key:'startup', value:this.value}}, 'mithu://settings/startup')\">{}</select></div>
 <div class=\"row\"><div class=\"grow\">{pages}</div>
-<button class=\"btn quiet\" onclick=\"go('startup-page', {{value: prompt('Page URL') || ''}}, 'mithu://settings/startup')\">Add page</button></div></div>",
+<button class=\"btn quiet\" onclick=\"toggleEditor('startup-add')\">Add page</button></div>
+<div class=\"editor hidden\" id=\"startup-add\"><input class=\"text\" id=\"startup-url\" placeholder=\"https://example.com\" aria-label=\"Page URL\"><button class=\"btn\" onclick=\"go('startup-page', {{value: document.getElementById('startup-url').value}}, 'mithu://settings/startup')\">Add</button><button class=\"btn quiet\" onclick=\"toggleEditor('startup-add')\">Cancel</button></div></div>",
         options(&[("newtab", "New tab"), ("continue", "Continue where you left off"), ("pages", "Specific pages")], &prefs.startup)
     )
 }
@@ -1579,9 +1589,8 @@ fn startup_card(prefs: &Prefs) -> String {
 fn lang_card(prefs: &Prefs) -> String {
     format!(
         "<div class=\"card\"><div class=\"row\"><div class=\"grow\">Preferred languages<small>{}</small></div>
-<button class=\"btn quiet\" onclick=\"go('set', {{key:'languages', value: prompt('Languages', '{}') || '{}'}}, 'mithu://settings/languages')\">Edit</button></div>
+<input class=\"text\" value=\"{}\" aria-label=\"Preferred languages\" onchange=\"go('set', {{key:'languages', value:this.value}}, 'mithu://settings/languages')\"></div>
 <div class=\"row\"><div class=\"grow\">{}<small>Pages are not sent to a translation service.</small></div>{}</div></div>",
-        esc(&prefs.languages),
         esc(&prefs.languages),
         esc(&prefs.languages),
         soon_label("Offer to translate pages"),
@@ -1593,11 +1602,12 @@ fn download_card(prefs: &Prefs) -> String {
     let dir = if prefs.download_dir.is_empty() { "System downloads folder".into() } else { esc(&prefs.download_dir) };
     format!(
         "<div class=\"card\"><div class=\"row\"><div class=\"grow\">Location<small>{dir}</small></div>
-<button class=\"btn quiet\" onclick=\"go('set', {{key:'download_dir', value: prompt('Folder', '') || ''}}, 'mithu://settings/downloads')\">Change</button></div>
+<input class=\"text\" value=\"{raw}\" placeholder=\"System downloads folder\" aria-label=\"Download folder\" onchange=\"go('set', {{key:'download_dir', value:this.value}}, 'mithu://settings/downloads')\"></div>
 <div class=\"row\"><div class=\"grow\">{}<small>Files still go to the folder above. A save dialog is not shown yet.</small></div>{}</div></div>",
         soon_label("Ask where to save each file"),
         toggle("ask_where", prefs.ask_where, "mithu://settings/downloads"),
         dir = dir,
+        raw = esc(&prefs.download_dir),
     )
 }
 
@@ -1731,9 +1741,10 @@ fn site_settings_body(path: &str, prefs: &Prefs) -> String {
             "<p class=\"lead\"><a href=\"mithu://settings/site\">Site settings</a></p><h1>{label}</h1><div class=\"card\">"
         ));
         for (value, name) in [("ask", "Ask first"), ("allow", "Allow"), ("block", "Block")] {
-            let mark = if current == value { "On" } else { "Choose" };
+            let checked = if current == value { " checked" } else { "" };
             out.push_str(&format!(
-                "<div class=\"row\"><div class=\"grow\">{name}</div><button class=\"btn quiet\" onclick=\"go('set', {{key:'perm', value:'{id}:{value}'}}, 'mithu://settings/site/{id}')\">{mark}</button></div>"
+                "<label class=\"row\"><input type=\"radio\" name=\"perm\"{checked} onchange=\"go('set', {{key:'perm', value:'{id}:{value}'}}, 'mithu://settings/site/{id}')\"><span class=\"grow\">{name}</span></label>",
+                checked = checked,
             ));
         }
         out.push_str("</div>");
@@ -1879,14 +1890,29 @@ fn downloads_body(spec: &str, prefs: &Prefs) -> String {
             None if item.received > 0 => format!(" · {}", format_bytes(item.received)),
             None => String::new(),
         };
+        let key = js(&item.path);
+        let mut actions = String::new();
+        match item.state.as_str() {
+            "progressing" => actions.push_str(&format!(
+                "<button class=\"btn quiet\" onclick=\"go('download', {{key:'{key}', value:'cancel'}}, 'mithu://downloads')\">Cancel</button>"
+            )),
+            "done" => actions.push_str(&format!(
+                "<button class=\"btn quiet\" onclick=\"go('download', {{key:'{key}', value:'open'}}, 'mithu://downloads')\">Open</button>"
+            )),
+            "canceled" | "error" => actions.push_str(&format!(
+                "<button class=\"btn quiet\" onclick=\"go('download', {{key:'{key}', value:'retry'}}, 'mithu://downloads')\">Retry</button>"
+            )),
+            _ => {}
+        }
+        actions.push_str(&format!(
+            "<button class=\"btn quiet\" onclick=\"go('download', {{key:'{key}', value:'reveal'}}, 'mithu://downloads')\">Show in folder</button><button class=\"btn quiet\" onclick=\"go('download', {{key:'{key}', value:'remove'}}, 'mithu://downloads')\">Remove</button>"
+        ));
         rows.push_str(&format!(
-            "<div class=\"dl\">{ico}<div class=\"grow\"><a href=\"{}\">{}</a><small style=\"display:block;color:var(--muted)\">{}{}</small></div>
-<button class=\"btn quiet\" onclick=\"go('download', {{key:'{}', value:'reveal'}}, 'mithu://downloads')\">Show in folder</button></div>",
+            "<div class=\"dl\">{ico}<div class=\"grow\"><a href=\"{}\">{}</a><small style=\"display:block;color:var(--muted)\">{}{}</small></div>{actions}</div>",
             esc(&item.url),
             esc(name),
             esc(&item.state),
             esc(&size),
-            js(&item.path),
             ico = nav_svg(crate::icons::Kind::Download.svg()),
         ));
     }
@@ -1912,13 +1938,13 @@ fn bookmarks_body(spec: &str, prefs: &Prefs) -> String {
         list.push_str("<div class=\"empty\">To bookmark pages, click the star in the address bar</div>");
     } else {
         list.push_str("<div class=\"card\">");
-        for mark in shown {
-            list.push_str(&bookmark_row(mark));
+        for (index, mark) in shown.iter().enumerate() {
+            list.push_str(&bookmark_row(mark, index, &percent(&selected)));
         }
         list.push_str("</div>");
     }
     format!(
-        "<div data-folder=\"{folder}\"><div class=\"row\" style=\"border:0\"><button class=\"btn quiet\" onclick=\"go('bookmark', {{value: prompt('URL')||'', title: prompt('Name')||'', folder: '{js_folder}'}}, 'mithu://bookmarks?folder={enc}')\">Add</button><button class=\"btn quiet\" onclick=\"go('import', {{value: prompt('Paste bookmark HTML')||''}}, 'mithu://bookmarks')\">Import</button><a class=\"btn quiet\" href=\"data:text/html,{export}\" download=\"mithu-bookmarks.html\">Export</a></div>{list}</div>",
+        "<div data-folder=\"{folder}\"><div class=\"row\" style=\"border:0\"><button class=\"btn quiet\" onclick=\"toggleEditor('bm-add')\">Add</button><button class=\"btn quiet\" onclick=\"toggleEditor('bm-import')\">Import</button><a class=\"btn quiet\" href=\"data:text/html,{export}\" download=\"mithu-bookmarks.html\">Export</a></div><div class=\"editor hidden\" id=\"bm-add\"><input class=\"text\" id=\"bm-url\" placeholder=\"URL\" aria-label=\"Bookmark URL\"><input class=\"text\" id=\"bm-name\" placeholder=\"Name\" aria-label=\"Bookmark name\"><button class=\"btn\" onclick=\"go('bookmark', {{value: document.getElementById('bm-url').value, title: document.getElementById('bm-name').value, folder: '{js_folder}'}}, 'mithu://bookmarks?folder={enc}')\">Save</button><button class=\"btn quiet\" onclick=\"toggleEditor('bm-add')\">Cancel</button></div><div class=\"editor hidden\" id=\"bm-import\"><textarea id=\"bm-html\" placeholder=\"Paste bookmark HTML\" aria-label=\"Bookmark HTML\"></textarea><button class=\"btn\" onclick=\"go('import', {{value: document.getElementById('bm-html').value}}, 'mithu://bookmarks')\">Import</button><button class=\"btn quiet\" onclick=\"toggleEditor('bm-import')\">Cancel</button></div>{list}</div>",
         folder = esc(&selected),
         js_folder = js(&selected),
         enc = percent(&selected),
@@ -1969,21 +1995,19 @@ fn inspect_body() -> String {
     "<h1>Developer tools</h1><div class=\"card\"><div class=\"row\"><div class=\"grow\">Mithu Lite opens the system page inspector.<small>The Servo edition has no remote inspector in this build. Print uses the page's own print dialog when the engine provides one.</small></div></div></div>".into()
 }
 
-fn bookmark_row(mark: &Bookmark) -> String {
+fn bookmark_row(mark: &Bookmark, index: usize, folder_enc: &str) -> String {
     format!(
-        "<tr><td>{fav}<a href=\"{}\">{}</a><small style=\"display:block;color:var(--muted)\">{}</small></td><td>
-<button class=\"btn quiet\" onclick=\"go('bookmark', {{value:'{}', title: prompt('Name', '{}')||'{}', folder: prompt('Folder', '{}')||'{}'}}, 'mithu://bookmarks')\">Edit</button>
-<button class=\"btn quiet\" onclick=\"go('bookmark-del', {{value:'{}'}}, 'mithu://bookmarks')\">Delete</button></td></tr>",
+        "<div class=\"hrow\">{fav}<div class=\"hmain\"><a href=\"{}\">{}</a><small>{}</small></div><button class=\"btn quiet\" onclick=\"toggleEditor('bm-edit-{index}')\">Edit</button><button class=\"btn quiet\" onclick=\"go('bookmark-del', {{value:'{}'}}, 'mithu://bookmarks?folder={back}')\">Delete</button></div><div class=\"editor hidden\" id=\"bm-edit-{index}\"><input class=\"text\" id=\"bm-name-{index}\" value=\"{}\" aria-label=\"Bookmark name\"><input class=\"text\" id=\"bm-folder-{index}\" value=\"{}\" aria-label=\"Bookmark folder\"><button class=\"btn\" onclick=\"go('bookmark', {{value:'{}', title: document.getElementById('bm-name-{index}').value, folder: document.getElementById('bm-folder-{index}').value}}, 'mithu://bookmarks?folder={back}')\">Save</button><button class=\"btn quiet\" onclick=\"toggleEditor('bm-edit-{index}')\">Cancel</button></div>",
         esc(&mark.url),
         esc(&mark.title),
         esc(&mark.url),
         js(&mark.url),
-        js(&mark.title),
-        js(&mark.title),
-        js(&mark.folder),
-        js(&mark.folder),
+        esc(&mark.title),
+        esc(&mark.folder),
         js(&mark.url),
         fav = favicon_html(&mark.url),
+        index = index,
+        back = folder_enc,
     )
 }
 
@@ -2039,7 +2063,7 @@ fn newtab_tiles(prefs: &Prefs) -> String {
         html.push_str(&shortcut_tile(&title, &url, false));
     }
     html.push_str(
-        "<div class=\"shortcut add\"><button type=\"button\" onclick=\"var url=prompt('Shortcut URL'); if(!url) return; var title=prompt('Name', url)||url; go('shortcut-add', {value:url, title:title}, 'mithu://newtab')\"><span class=\"fav add\">+</span><span class=\"slabel\">Add</span></button></div>",
+        "<div class=\"shortcut add\"><button type=\"button\" onclick=\"toggleEditor('shortcut-form')\"><span class=\"fav add\">+</span><span class=\"slabel\">Add</span></button></div>",
     );
     html
 }
@@ -2087,7 +2111,7 @@ fn newtab_body(prefs: &Prefs) -> String {
     let placeholder = format!("Search with {} or type a URL", engine_label(prefs));
     let icon = crate::icons::Kind::Search.svg();
     let mut html = format!(
-        "<div class=\"home\"><img class=\"logo\" src=\"{logo}\" alt=\"Mithu\"><form class=\"homeform\" id=\"homeform\" role=\"search\" data-template=\"{template}\">{icon}<input id=\"qbox\" type=\"search\" placeholder=\"{placeholder}\" aria-label=\"{placeholder}\" autocomplete=\"off\" spellcheck=\"false\"></form><div class=\"shortcuts\">{tiles}</div></div>",
+        "<div class=\"home\"><img class=\"logo\" src=\"{logo}\" alt=\"Mithu\"><form class=\"homeform\" id=\"homeform\" role=\"search\" data-template=\"{template}\">{icon}<input id=\"qbox\" type=\"search\" placeholder=\"{placeholder}\" aria-label=\"{placeholder}\" autocomplete=\"off\" spellcheck=\"false\"></form><div class=\"shortcuts\">{tiles}</div><div class=\"editor hidden\" id=\"shortcut-form\" style=\"border-top:0;margin-top:16px\"><input class=\"text\" id=\"shortcut-url\" placeholder=\"URL\" aria-label=\"Shortcut URL\"><input class=\"text\" id=\"shortcut-name\" placeholder=\"Name\" aria-label=\"Shortcut name\"><button class=\"btn\" onclick=\"go('shortcut-add', {{value: document.getElementById('shortcut-url').value, title: document.getElementById('shortcut-name').value}}, 'mithu://newtab')\">Add</button><button class=\"btn quiet\" onclick=\"toggleEditor('shortcut-form')\">Cancel</button></div></div>",
         logo = logo_src(),
         template = esc(&template),
         icon = icon,
@@ -2669,5 +2693,171 @@ mod tests {
     #[test]
     fn fractional_scales_are_not_this_module() {
         let _ = Prefs::default();
+    }
+
+    #[test]
+    fn pages_use_inline_editors_not_prompts() {
+        let mut prefs = Prefs::default();
+        prefs.bookmarks.push(Bookmark {
+            title: "Notes".into(),
+            url: "https://example.com/notes".into(),
+            folder: "Bookmarks bar".into(),
+        });
+        prefs.engines.push(Engine {
+            id: "c-example".into(),
+            name: "Example".into(),
+            template: "https://example.com/search?q=%s".into(),
+        });
+        prefs.startup_pages.push("https://example.com".into());
+        for spec in [
+            "mithu://settings",
+            "mithu://settings/you",
+            "mithu://settings/search",
+            "mithu://settings/startup",
+            "mithu://settings/languages",
+            "mithu://settings/downloads",
+            "mithu://settings/site/camera",
+            "mithu://history",
+            "mithu://downloads",
+            "mithu://bookmarks",
+            "mithu://extensions",
+            "mithu://newtab",
+            "mithu://version",
+            "mithu://tasks",
+        ] {
+            let doc = open(spec, &prefs, "0.3.0").unwrap();
+            assert!(!doc.html.contains("prompt("), "{spec} still uses prompt()");
+            assert!(doc.html.contains("toggleEditor"), "{spec} lacks the editor helper");
+        }
+        // The editors themselves are in the markup, wired to the same
+        // command ops the prompts used to feed.
+        let you = open("mithu://settings/you", &prefs, "0.3.0").unwrap();
+        assert!(you.html.contains("aria-label=\"Profile name\""));
+        let search = open("mithu://settings/search", &prefs, "0.3.0").unwrap();
+        assert!(search.html.contains("id=\"engine-add\""));
+        assert!(search.html.contains("id=\"engine-name\""));
+        assert!(search.html.contains("id=\"engine-template\""));
+        let startup = open("mithu://settings/startup", &prefs, "0.3.0").unwrap();
+        assert!(startup.html.contains("id=\"startup-add\""));
+        let languages = open("mithu://settings/languages", &prefs, "0.3.0").unwrap();
+        assert!(languages.html.contains("aria-label=\"Preferred languages\""));
+        let downloads = open("mithu://settings/downloads", &prefs, "0.3.0").unwrap();
+        assert!(downloads.html.contains("aria-label=\"Download folder\""));
+        let bookmarks = open("mithu://bookmarks", &prefs, "0.3.0").unwrap();
+        assert!(bookmarks.html.contains("id=\"bm-add\""));
+        assert!(bookmarks.html.contains("id=\"bm-import\""));
+        assert!(bookmarks.html.contains("id=\"bm-edit-0\""));
+        let newtab = open("mithu://newtab", &prefs, "0.3.0").unwrap();
+        assert!(newtab.html.contains("id=\"shortcut-form\""));
+        // Site settings detail uses real radio inputs, one checked.
+        let site = open("mithu://settings/site/camera", &prefs, "0.3.0").unwrap();
+        assert!(site.html.contains("type=\"radio\""));
+        assert!(site.html.contains(" checked"));
+        assert!(!site.html.contains("Choose"));
+    }
+
+    #[test]
+    fn bookmarks_rows_are_divs_inside_the_card() {
+        let mut prefs = Prefs::default();
+        prefs.bookmarks.push(Bookmark {
+            title: "Notes".into(),
+            url: "https://example.com/notes".into(),
+            folder: "Bookmarks bar".into(),
+        });
+        prefs.bookmarks.push(Bookmark {
+            title: "Docs".into(),
+            url: "https://example.com/docs".into(),
+            folder: "Bookmarks bar".into(),
+        });
+        let doc = open("mithu://bookmarks", &prefs, "0.3.0").unwrap();
+        // Rows used to be <tr> elements inside a <div class="card">,
+        // which browsers hoist out of the card unpredictably.
+        assert!(!doc.html.contains("<tr>"));
+        assert!(!doc.html.contains("<td>"));
+        assert!(doc.html.contains("<div class=\"card\">"));
+        assert!(doc.html.contains("class=\"hrow\""));
+        assert!(doc.html.contains("id=\"bm-edit-1\""));
+    }
+
+    #[test]
+    fn bookmark_edit_and_import_commands() {
+        let mut prefs = Prefs::default();
+        prefs.bookmarks.push(Bookmark {
+            title: "Notes".into(),
+            url: "https://example.com/notes".into(),
+            folder: "Bookmarks bar".into(),
+        });
+        // The row editor saves through the existing bookmark op: same
+        // URL, new title and folder.
+        command(
+            "mithu://do?op=bookmark&value=https://example.com/notes&title=Field%20notes&folder=Other%20bookmarks&back=mithu://bookmarks",
+            &mut prefs,
+        )
+        .unwrap();
+        assert_eq!(prefs.bookmarks.len(), 1);
+        assert_eq!(prefs.bookmarks[0].title, "Field notes");
+        assert_eq!(prefs.bookmarks[0].folder, "Other bookmarks");
+        // The import editor pastes raw Netscape bookmark HTML.
+        let html = percent("<dl><p><dt><a href=\"https://rust-lang.org\">Rust</a></dl><p>");
+        command(&format!("mithu://do?op=import&value={html}&back=mithu://bookmarks"), &mut prefs).unwrap();
+        assert!(prefs
+            .bookmarks
+            .iter()
+            .any(|mark| mark.url == "https://rust-lang.org" && mark.folder == "Imported"));
+    }
+
+    #[test]
+    fn newtab_empty_state_has_no_fabricated_tiles() {
+        let prefs = Prefs::default();
+        let doc = open("mithu://newtab", &prefs, "0.3.0").unwrap();
+        assert!(doc.html.contains("id=\"homeform\""));
+        // Only the Add tile and its editor: no stored tiles, no
+        // suggested tiles, nothing invented to fill the grid.
+        assert!(doc.html.contains("shortcut add"));
+        assert!(!doc.html.contains("shortcut-del"));
+        assert!(!doc.html.contains("shortcut-hide"));
+        // With real history, the most-visited suggestion appears with
+        // the hide op (it is not a stored shortcut).
+        let mut prefs = Prefs::default();
+        prefs.remember("https://example.com/a", "A");
+        let doc = open("mithu://newtab", &prefs, "0.3.0").unwrap();
+        assert!(doc.html.contains("shortcut-hide"));
+        assert!(doc.html.contains("example.com/a"));
+    }
+
+    #[test]
+    fn downloads_page_renders_sizes_and_state_actions() {
+        let mut prefs = Prefs::default();
+        prefs.downloads.push(Download {
+            url: "https://example.com/a.zip".into(),
+            path: "/tmp/a.zip".into(),
+            state: "done".into(),
+            received: 2048,
+            total: Some(2048),
+        });
+        prefs.downloads.push(Download {
+            url: "https://example.com/b.zip".into(),
+            path: "/tmp/b.zip".into(),
+            state: "progressing".into(),
+            received: 512,
+            total: None,
+        });
+        prefs.downloads.push(Download {
+            url: "https://example.com/c.zip".into(),
+            path: "/tmp/c.zip".into(),
+            state: "canceled".into(),
+            received: 0,
+            total: None,
+        });
+        let doc = open("mithu://downloads", &prefs, "0.3.0").unwrap();
+        // Byte counts from the Phase 3 record fields.
+        assert!(doc.html.contains("2.0 KB"));
+        assert!(doc.html.contains("512 B"));
+        // The actions the command layer already supports, per state.
+        assert!(doc.html.contains("value:'open'"));
+        assert!(doc.html.contains("value:'cancel'"));
+        assert!(doc.html.contains("value:'retry'"));
+        assert!(doc.html.contains("value:'reveal'"));
+        assert!(doc.html.contains("value:'remove'"));
     }
 }
