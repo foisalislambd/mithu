@@ -30,6 +30,7 @@ use servo::{
 use url::Url;
 
 use mithu_ui::chrome;
+pub use mithu_ui::chrome::PointerButton;
 pub use mithu_ui::{
     ADDRESS, ADDRESS_BORDER, BOOKMARK_BAR_H, CAPTION_W, INK, MUTED, PAGE, TAB_H, TOOLBAR_H, rgb,
 };
@@ -333,6 +334,14 @@ pub struct Browser {
     tab_search: bool,
     extensions_open: bool,
     profile_open: bool,
+    page_info_open: bool,
+    /// Potential or in-progress tab drag, mirrored into the frame state.
+    tab_drag: Option<chrome::TabDrag>,
+    /// Last find result as (current, total). `window.find` reports only a
+    /// bool and no call site in this codebase reads an
+    /// `evaluate_javascript` result, so this stays (0, 0) — the find bar's
+    /// honest "no count" state — until the engine offers a counting query.
+    find_count: (u32, u32),
     pending_url: Option<String>,
     dark: bool,
     scale: f32,
@@ -517,6 +526,9 @@ impl Browser {
             tab_search: false,
             extensions_open: false,
             profile_open: false,
+            page_info_open: false,
+            tab_drag: None,
+            find_count: (0, 0),
             pending_url: None,
             dark: false,
             scale: 1.0,
@@ -801,6 +813,28 @@ impl Browser {
         self.bump();
     }
 
+    /// Make the tab at `index` the active tab. Tab clicks and the
+    /// Ctrl+1..8 / Ctrl+9 shortcuts share this path.
+    pub fn activate_tab(&mut self, index: usize) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        self.tab_search = false;
+        self.page_info_open = false;
+        self.active = index;
+        let keep_ntp = self.overlay == Some(Overlay::NewTab)
+            && self
+                .tabs
+                .get(index)
+                .is_some_and(|tab| tab.url.is_empty() || tab.url.starts_with("about:"));
+        if !keep_ntp {
+            self.overlay = None;
+        }
+        self.resize_active();
+        self.sync_active();
+        self.bump();
+    }
+
     pub fn zoom_in(&mut self) {
         self.set_zoom(self.tabs[self.active].zoom * 1.1);
     }
@@ -859,6 +893,15 @@ impl Browser {
 
     pub fn find_is_open(&self) -> bool {
         self.find_open
+    }
+
+    pub fn page_info_is_open(&self) -> bool {
+        self.page_info_open
+    }
+
+    pub fn close_page_info(&mut self) {
+        self.page_info_open = false;
+        self.bump();
     }
 
     pub fn find_insert(&mut self, ch: char) {
@@ -1060,19 +1103,50 @@ impl Browser {
         let scale = if self.scale.is_finite() && self.scale >= 1.0 { self.scale } else { 1.0 };
         let tab_h = (41.0 * scale).round();
         let tool_h = (48.0 * scale).round();
-        self.menu = Some(if y < tab_h {
-            MenuKind::Tab
-        } else if y < tab_h + tool_h {
-            MenuKind::Omnibox
+        if y < tab_h + tool_h {
+            self.menu = Some(if y < tab_h {
+                MenuKind::Tab
+            } else {
+                MenuKind::Omnibox
+            });
+            self.submenu = None;
+            self.bump();
+            return;
+        }
+        // Over the page, the only element info the engine surfaces to this
+        // shell is the hovered link: `WebView::status_text`, the same value
+        // the status bubble shows. A press over a link opens the link menu;
+        // anything else opens the page menu. Servo's delegate here exposes
+        // no image or selection info, so those menus stay unreachable in
+        // this edition until the engine reports the clicked node.
+        let link = self
+            .tabs
+            .get(self.active)
+            .map(|tab| tab.webview.status_text().unwrap_or_default())
+            .unwrap_or_default();
+        let kind = if link.starts_with("http") {
+            "link"
         } else {
-            MenuKind::Page
-        });
-        self.submenu = None;
-        self.bump();
+            "page"
+        };
+        self.context_target(kind, x, y);
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32) {
         self.pointer = (x, y);
+        // A tab press owns the pointer until release: moves feed the drag
+        // (and the strip's repaint) and never reach the page.
+        let dragging = match &mut self.tab_drag {
+            Some(drag) => {
+                drag.move_to(x);
+                true
+            }
+            None => false,
+        };
+        if dragging {
+            self.bump();
+            return;
+        }
         if let Some((px, py)) = self.content_point(x, y) {
             if self.overlay.is_none() {
                 let point = WebViewPoint::Device(DevicePoint::new(px, py));
@@ -1088,21 +1162,7 @@ impl Browser {
         self.pressed = true;
         match self.click_target(x, y) {
             Click::Frame(_) => {}
-            Click::Tab(index) => {
-                self.tab_search = false;
-                self.active = index;
-                let keep_ntp = self.overlay == Some(Overlay::NewTab)
-                    && self
-                        .tabs
-                        .get(index)
-                        .is_some_and(|tab| tab.url.is_empty() || tab.url.starts_with("about:"));
-                if !keep_ntp {
-                    self.overlay = None;
-                }
-                self.resize_active();
-                self.sync_active();
-                self.bump();
-            }
+            Click::Tab(index) => self.activate_tab(index),
             Click::CloseTab(index) => {
                 self.active = index;
                 self.close_tab();
@@ -1127,6 +1187,7 @@ impl Browser {
                 self.menu = None;
                 self.extensions_open = false;
                 self.profile_open = false;
+                self.page_info_open = false;
                 self.bump();
             }
             Click::Back => self.back(),
@@ -1140,6 +1201,7 @@ impl Browser {
                 self.menu = None;
                 self.tab_search = false;
                 self.profile_open = false;
+                self.page_info_open = false;
                 self.bump();
             }
             Click::Profile => {
@@ -1147,8 +1209,20 @@ impl Browser {
                 self.menu = None;
                 self.tab_search = false;
                 self.extensions_open = false;
+                self.page_info_open = false;
                 self.bump();
             }
+            Click::PageInfo => {
+                self.page_info_open = !self.page_info_open;
+                self.menu = None;
+                self.tab_search = false;
+                self.extensions_open = false;
+                self.profile_open = false;
+                self.bump();
+            }
+            Click::FindPrevious => self.find_previous(),
+            Click::FindNext => self.find_next(),
+            Click::FindClose => self.close_find(),
             Click::MenuButton => {
                 self.submenu = None;
                 self.menu = if self.menu == Some(MenuKind::App) {
@@ -1159,6 +1233,7 @@ impl Browser {
                 self.tab_search = false;
                 self.extensions_open = false;
                 self.profile_open = false;
+                self.page_info_open = false;
                 self.bump();
             }
             Click::Suggestion(index) => {
@@ -1213,6 +1288,7 @@ impl Browser {
             }
             Click::Content => {
                 self.menu = None;
+                self.page_info_open = false;
                 self.omnibox_focused = false;
                 self.find_focused = false;
                 if self.overlay.is_some() {
@@ -1236,12 +1312,68 @@ impl Browser {
                 self.tab_search = false;
                 self.extensions_open = false;
                 self.profile_open = false;
+                self.page_info_open = false;
                 self.bump();
             }
         }
     }
 
+    /// Button-aware press. A primary press dispatches like
+    /// [`Self::pointer_down`] and additionally begins a potential tab drag
+    /// when it lands on a tab. A middle press follows the frame's
+    /// middle-button semantics: on a tab it closes the tab through the
+    /// usual close path, anywhere else it is swallowed. Secondary presses
+    /// open the context menu through [`Self::context_menu`] and never
+    /// reach the click dispatch.
+    pub fn pointer_down_button(&mut self, x: f32, y: f32, button: chrome::PointerButton) {
+        match button {
+            chrome::PointerButton::Middle => {
+                self.pointer = (x, y);
+                let state = self.chrome_state();
+                if let chrome::Hit::CloseTab(index) = chrome::hit_with_button(&state, x, y, button)
+                {
+                    if index < self.tabs.len() {
+                        self.active = index;
+                        self.close_tab();
+                    }
+                }
+            }
+            chrome::PointerButton::Secondary => {}
+            chrome::PointerButton::Primary => {
+                let state = self.chrome_state();
+                if let chrome::Hit::Tab(index) = chrome::hit(&state, x, y) {
+                    self.tab_drag = chrome::TabDrag::begin(&state, index, x);
+                }
+                self.pointer_down(x, y);
+            }
+        }
+    }
+
     pub fn pointer_up(&mut self) {
+        if let Some(drag) = self.tab_drag.take() {
+            // The release ends the drag: apply the reorder, if any. The
+            // press already activated the tab, and a press that became a
+            // drag never also fires the tab's close button (a drag only
+            // begins on the tab body, not on its close target).
+            self.pressed = false;
+            if let Some((from, to)) = drag.finish(&self.chrome_state()) {
+                let tab = self.tabs.remove(from);
+                self.tabs.insert(to, tab);
+                self.active = if self.active == from {
+                    to
+                } else if from < self.active && self.active <= to {
+                    self.active - 1
+                } else if to <= self.active && self.active < from {
+                    self.active + 1
+                } else {
+                    self.active
+                };
+                self.resize_active();
+                self.sync_active();
+            }
+            self.bump();
+            return;
+        }
         if self.pressed {
             self.pressed = false;
             self.bump();
@@ -1974,6 +2106,11 @@ impl Browser {
         if self.find_query.is_empty() || self.overlay.is_some() {
             return;
         }
+        // `window.find` reports only whether a match was found, and every
+        // `evaluate_javascript` call site in this codebase discards the
+        // result, so there is no reliable channel for a match count.
+        // `find_count` therefore stays (0, 0) — shown as "0/0" — rather
+        // than painting an invented number.
         let query = self.find_query.replace('\\', "\\\\").replace('\'', "\\'");
         let script = format!("window.find('{query}', false, {back})");
         self.tabs[self.active]
@@ -2112,6 +2249,12 @@ impl Browser {
             .map(|tab| (tab.title.clone(), tab.url.clone(), tab.group_id))
             .collect();
         mithu_ui::pages::set_tasks(rows);
+    }
+
+    /// Save the active page to the downloads folder. The menu's Save
+    /// page item and Ctrl+S share this path.
+    pub fn save_page(&mut self) {
+        self.save_active_page();
     }
 
     fn save_active_page(&mut self) {
@@ -2699,6 +2842,9 @@ impl Browser {
             tab_search: self.tab_search,
             extensions: self.extensions_open,
             profile: self.profile_open,
+            page_info: self.page_info_open,
+            tab_drag: self.tab_drag,
+            find_count: self.find_count,
             suggestions: if self.omnibox_focused {
                 self.suggestions()
             } else {
@@ -2762,6 +2908,7 @@ impl Browser {
             chrome::Hit::Reload => Click::Reload,
             chrome::Hit::Home => Click::Home,
             chrome::Hit::Omnibox => Click::Omnibox,
+            chrome::Hit::PageInfo => Click::PageInfo,
             chrome::Hit::Star => Click::Star,
             chrome::Hit::Extensions => Click::Extensions,
             chrome::Hit::Profile => Click::Profile,
@@ -2774,6 +2921,9 @@ impl Browser {
             chrome::Hit::SubmenuItem(index) => Click::SubmenuItem(index),
             chrome::Hit::Zoom(kind) => Click::Zoom(kind),
             chrome::Hit::Suggestion(index) => Click::Suggestion(index),
+            chrome::Hit::FindPrevious => Click::FindPrevious,
+            chrome::Hit::FindNext => Click::FindNext,
+            chrome::Hit::FindClose => Click::FindClose,
             chrome::Hit::Panel => Click::Panel,
             chrome::Hit::Content => {
                 if let Some(Overlay::Settings) = self.overlay {
@@ -2806,6 +2956,10 @@ enum Click {
     Forward,
     Reload,
     Omnibox,
+    PageInfo,
+    FindPrevious,
+    FindNext,
+    FindClose,
     Star,
     Home,
     TabSearch,

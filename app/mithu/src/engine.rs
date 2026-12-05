@@ -11,6 +11,7 @@ pub enum UiAction {
     Exit,
     Minimize,
     Maximize,
+    Fullscreen,
     Drag,
 }
 

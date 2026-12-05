@@ -121,7 +121,7 @@ pub fn children(id: MenuId) -> Vec<Row> {
         MenuId::Bookmarks => vec![
             row(MenuId::BookmarkManager, "Bookmark manager", "Ctrl+Shift+O", false),
             row(MenuId::Bookmark, "Bookmark this tab", "Ctrl+D", false),
-            row(MenuId::ShowBookmarksBar, "Show bookmarks bar", "Ctrl+Shift+B", false),
+            row(MenuId::ShowBookmarksBar, "Show bookmarks bar", "Ctrl+B", false),
         ],
         MenuId::TabGroups => vec![
             row(MenuId::NewTabGroup, "New tab group", "", false),
@@ -294,6 +294,12 @@ mod tests {
         assert!(!blob.contains("lens"));
         assert!(!blob.contains("incognito"));
         assert!(children(MenuId::History).iter().any(|row| row.label == "History"));
+        // The bookmarks-bar label names the binding both apps actually use.
+        let bar = children(MenuId::Bookmarks)
+            .into_iter()
+            .find(|row| row.id == MenuId::ShowBookmarksBar)
+            .expect("bookmarks bar row");
+        assert_eq!(bar.shortcut, "Ctrl+B");
         assert_eq!(rows_named("tab")[0].label, "New tab to the right");
         assert_eq!(rows_named("image")[0].label, "Open image in new tab");
         assert_eq!(rows_named("link")[0].label, "Open link in new tab");

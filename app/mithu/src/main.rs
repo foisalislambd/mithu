@@ -5,13 +5,13 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use mithu_shell::{Browser, EngineWake, FrameHit, KeyKind, bind_engine_wake};
+use mithu_shell::{Browser, EngineWake, FrameHit, KeyKind, PointerButton, bind_engine_wake};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
-use winit::window::{Window, WindowId};
+use winit::window::{Fullscreen, Window, WindowId};
 
 fn spawn_window(private: bool) {
     let Ok(exe) = std::env::current_exe() else {
@@ -435,6 +435,16 @@ impl App {
                         window.set_maximized(!window.is_maximized());
                     }
                 }
+                UiAction::Fullscreen => {
+                    if let Some(window) = &self.window {
+                        let next = if window.fullscreen().is_some() {
+                            None
+                        } else {
+                            Some(Fullscreen::Borderless(None))
+                        };
+                        window.set_fullscreen(next);
+                    }
+                }
                 UiAction::Drag => {
                     if let Some(window) = &self.window {
                         let _ = window.drag_window();
@@ -581,6 +591,13 @@ fn on_window(session: &mut Session, event: WindowEvent, cursor: (f32, f32)) -> V
             if state == ElementState::Pressed && button == MouseButton::Right {
                 session.browser.context_menu(session.cursor.0, session.cursor.1);
                 Vec::new()
+            } else if button == MouseButton::Middle && state == ElementState::Pressed {
+                session.browser.pointer_down_button(
+                    session.cursor.0,
+                    session.cursor.1,
+                    PointerButton::Middle,
+                );
+                Vec::new()
             } else if button == MouseButton::Left && state == ElementState::Pressed {
                 match session.browser.frame_hit(session.cursor.0, session.cursor.1) {
                     Some(FrameHit::Close) => vec![UiAction::Exit],
@@ -588,13 +605,17 @@ fn on_window(session: &mut Session, event: WindowEvent, cursor: (f32, f32)) -> V
                     Some(FrameHit::Maximize) => vec![UiAction::Maximize],
                     Some(FrameHit::Drag) => vec![UiAction::Drag],
                     None => {
-                        session.browser.pointer_down(session.cursor.0, session.cursor.1);
+                        session.browser.pointer_down_button(
+                            session.cursor.0,
+                            session.cursor.1,
+                            PointerButton::Primary,
+                        );
                         let mut actions = Vec::new();
                         if session.browser.consume_quit() {
                             actions.push(UiAction::Exit);
                         }
                         if session.browser.consume_fullscreen() {
-                            actions.push(UiAction::Maximize);
+                            actions.push(UiAction::Fullscreen);
                         }
                         if let Some(private) = session.browser.take_window() {
                             spawn_window(private);
@@ -636,11 +657,15 @@ fn on_key(session: &mut Session, event: winit::event::KeyEvent) -> Vec<UiAction>
     let alt = session.modifiers_alt;
     let shift = session.modifiers_shift;
     let focused = session.browser.omnibox_focused;
+    let mut actions = Vec::new();
     match &event.logical_key {
         Key::Named(NamedKey::Enter) if session.browser.find_focused && shift => session.browser.find_previous(),
         Key::Named(NamedKey::Enter) if session.browser.find_focused => session.browser.find_next(),
         Key::Named(NamedKey::Enter) if focused => session.browser.submit_omnibox(),
         Key::Named(NamedKey::Enter) if session.browser.field_focused() => session.browser.submit_field(),
+        Key::Named(NamedKey::Escape) if session.browser.page_info_is_open() => {
+            session.browser.close_page_info()
+        }
         Key::Named(NamedKey::Escape) if session.browser.menu_open() => session.browser.close_menu(),
         Key::Named(NamedKey::Escape) if session.browser.bookmarks_open() => session.browser.close_bookmarks(),
         Key::Named(NamedKey::Escape) if session.browser.find_is_open() => session.browser.close_find(),
@@ -663,6 +688,25 @@ fn on_key(session: &mut Session, event: winit::event::KeyEvent) -> Vec<UiAction>
         Key::Named(NamedKey::Tab) if ctrl && shift => session.browser.previous_tab(),
         Key::Named(NamedKey::Tab) if ctrl => session.browser.next_tab(),
         Key::Named(NamedKey::F5) => session.browser.reload(),
+        Key::Named(NamedKey::F11) => actions.push(UiAction::Fullscreen),
+        Key::Named(NamedKey::Delete) if ctrl && shift => {
+            session.browser.navigate("mithu://settings/privacy")
+        }
+        Key::Character(text)
+            if ctrl
+                && !shift
+                && matches!(
+                    text.as_str(),
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
+                ) =>
+        {
+            let digit = text.parse::<usize>().unwrap_or(1);
+            let count = session.browser.tab_count();
+            if count > 0 {
+                let index = if digit == 9 { count - 1 } else { digit - 1 };
+                session.browser.activate_tab(index);
+            }
+        }
         Key::Character(text) if ctrl && shift && text.eq_ignore_ascii_case("t") => {
             session.browser.reopen_closed_tab()
         }
@@ -672,6 +716,17 @@ fn on_key(session: &mut Session, event: winit::event::KeyEvent) -> Vec<UiAction>
             session.browser.navigate("mithu://inspect")
         }
         Key::Character(text) if ctrl && text.eq_ignore_ascii_case("n") => spawn_window(false),
+        Key::Character(text) if ctrl && shift && text.eq_ignore_ascii_case("o") => {
+            session.browser.navigate("mithu://bookmarks")
+        }
+        Key::Character(text) if ctrl && text.eq_ignore_ascii_case("s") => session.browser.save_page(),
+        Key::Character(text) if ctrl && text.eq_ignore_ascii_case("g") => {
+            if session.browser.find_is_open() {
+                session.browser.find_next();
+            } else {
+                session.browser.open_find();
+            }
+        }
         Key::Character(text) if ctrl && text.eq_ignore_ascii_case("p") => session.browser.print(),
         Key::Character(text) if ctrl && text.eq_ignore_ascii_case("h") => session.browser.navigate("about:history"),
         Key::Character(text) if ctrl && text.eq_ignore_ascii_case("j") => session.browser.navigate("about:downloads"),
@@ -708,7 +763,7 @@ fn on_key(session: &mut Session, event: winit::event::KeyEvent) -> Vec<UiAction>
     if let Some(private) = session.browser.take_window() {
         spawn_window(private);
     }
-    Vec::new()
+    actions
 }
 
 fn forward_key(session: &mut Session, key: &Key, pressed: bool) {

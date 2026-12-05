@@ -492,6 +492,20 @@ struct Model {
     tab_search: bool,
     extensions: bool,
     profile: bool,
+    page_info: bool,
+    /// Potential or in-progress tab drag, mirrored into the frame state.
+    tab_drag: Option<chrome::TabDrag>,
+    /// Find result as (current, total): the total is counted in the page
+    /// and reported over IPC; the current index is tracked by the host as
+    /// it steps through the matches.
+    find_count: (u32, u32),
+    /// Element info from the page's last context-menu event, reported by
+    /// the initialization script: the clicked link and image URLs.
+    context_link: String,
+    context_image: String,
+    /// A context-menu event waiting for the app loop: the pointer in
+    /// webview coordinates (physical pixels) and the reported info.
+    context_event: Option<(f32, f32, String, String)>,
     suggestion: Option<usize>,
     find_open: bool,
     find_query: String,
@@ -543,6 +557,12 @@ impl Model {
             tab_search: false,
             extensions: false,
             profile: false,
+            page_info: false,
+            tab_drag: None,
+            find_count: (0, 0),
+            context_link: String::new(),
+            context_image: String::new(),
+            context_event: None,
             suggestion: None,
             find_open: false,
             find_query: String::new(),
@@ -1156,6 +1176,94 @@ impl App {
         }
     }
 
+    fn toggle_fullscreen(&mut self) {
+        if let Some(window) = &self.window {
+            let next = if window.fullscreen().is_some() {
+                None
+            } else {
+                Some(winit::window::Fullscreen::Borderless(None))
+            };
+            window.set_fullscreen(next);
+        }
+    }
+
+    /// Button-aware click. A primary press dispatches like
+    /// [`Self::click`] and additionally begins a potential tab drag when
+    /// it lands on a tab. A middle press follows the frame's
+    /// middle-button semantics: on a tab it closes the tab through the
+    /// usual close path, anywhere else in the frame it is swallowed.
+    /// Secondary presses open the context menu and never reach here.
+    fn click_button(&mut self, x: f32, y: f32, button: chrome::PointerButton) {
+        match button {
+            chrome::PointerButton::Middle => {
+                let hit = {
+                    let model = self.model();
+                    chrome::hit_with_button(&self.paint_state(&model), x, y, button)
+                };
+                if let Hit::CloseTab(index) = hit {
+                    self.close_index(index);
+                }
+            }
+            chrome::PointerButton::Secondary => {}
+            chrome::PointerButton::Primary => {
+                let drag = {
+                    let model = self.model();
+                    let state = self.paint_state(&model);
+                    match chrome::hit(&state, x, y) {
+                        Hit::Tab(index) => chrome::TabDrag::begin(&state, index, x),
+                        _ => None,
+                    }
+                };
+                self.model().tab_drag = drag;
+                self.click(x, y);
+            }
+        }
+        self.request_redraw();
+    }
+
+    /// End a tab drag on release: apply the reorder, if any, to the tab
+    /// list and keep the active marker on the tab it was on. A press that
+    /// became a drag never also fires the tab's close button (a drag only
+    /// begins on the tab body, not on its close target).
+    fn finish_tab_drag(&mut self) {
+        let Some(drag) = self.model().tab_drag.take() else {
+            return;
+        };
+        if !drag.active {
+            return;
+        }
+        let pair = {
+            let model = self.model();
+            let state = self.paint_state(&model);
+            drag.finish(&state)
+        };
+        let Some((from, to)) = pair else {
+            return;
+        };
+        {
+            let mut model = self.model();
+            if from >= model.tabs.len() || to >= model.tabs.len() {
+                return;
+            }
+            let tab = model.tabs.remove(from);
+            model.tabs.insert(to, tab);
+            model.active = if model.active == from {
+                to
+            } else if from < model.active && model.active <= to {
+                model.active - 1
+            } else if to <= model.active && model.active < from {
+                model.active + 1
+            } else {
+                model.active
+            };
+            let url = model.tabs[model.active].url.clone();
+            model.ntp = url.starts_with("about:newtab");
+            model.omnibox = url;
+        }
+        self.apply_bounds();
+        self.request_redraw();
+    }
+
     fn click(&mut self, x: f32, y: f32) {
         let hit = {
             let model = self.model();
@@ -1192,6 +1300,7 @@ impl App {
                 model.menu = None;
                 model.extensions = false;
                 model.profile = false;
+                model.page_info = false;
             }
             Hit::Back => self.go_back(),
             Hit::Forward => self.go_forward(),
@@ -1205,6 +1314,7 @@ impl App {
                 model.menu = None;
                 model.tab_search = false;
                 model.profile = false;
+                model.page_info = false;
             }
             Hit::Profile => {
                 let mut model = self.model();
@@ -1212,7 +1322,19 @@ impl App {
                 model.menu = None;
                 model.tab_search = false;
                 model.extensions = false;
+                model.page_info = false;
             }
+            Hit::PageInfo => {
+                let mut model = self.model();
+                model.page_info = !model.page_info;
+                model.menu = None;
+                model.tab_search = false;
+                model.extensions = false;
+                model.profile = false;
+            }
+            Hit::FindPrevious => self.find_previous(),
+            Hit::FindNext => self.find_next(),
+            Hit::FindClose => self.close_find(),
             Hit::Menu => {
                 let mut model = self.model();
                 model.submenu = None;
@@ -1225,6 +1347,7 @@ impl App {
                 model.tab_search = false;
                 model.extensions = false;
                 model.profile = false;
+                model.page_info = false;
             }
             Hit::Bookmark(index) => {
                 let url = self.model().bookmarks.get(index).map(|mark| mark.1.clone());
@@ -1241,9 +1364,7 @@ impl App {
                     -1 => (self.model().prefs.zoom / 1.1).clamp(0.5, 3.0),
                     1 => (self.model().prefs.zoom * 1.1).clamp(0.5, 3.0),
                     2 => {
-                        if let Some(window) = &self.window {
-                            window.set_maximized(!window.is_maximized());
-                        }
+                        self.toggle_fullscreen();
                         self.model().prefs.zoom
                     }
                     _ => 1.0,
@@ -1262,6 +1383,7 @@ impl App {
             Hit::Content => {
                 self.model().omnibox_focused = false;
                 self.model().menu = None;
+                self.model().page_info = false;
                 if let Some(webview) = self.active_webview() {
                     let _ = webview.focus();
                 }
@@ -1307,6 +1429,9 @@ impl App {
             model.active = index;
             model.tab_search = false;
             model.menu = None;
+            model.page_info = false;
+            model.context_link.clear();
+            model.context_image.clear();
             let ntp = model.tabs[index].url.starts_with("about:newtab");
             model.ntp = ntp;
             model.omnibox = model.tabs[index].url.clone();
@@ -1372,8 +1497,30 @@ impl App {
             model.submenu = None;
         }
         match id {
-            MenuId::NewTab | MenuId::OpenLinkTab | MenuId::OpenImageTab => {
+            MenuId::NewTab => {
                 self.open_tab("mithu://newtab", false);
+            }
+            MenuId::OpenLinkTab => {
+                let url = self.model().context_link.clone();
+                self.open_tab(
+                    if url.is_empty() {
+                        "mithu://newtab"
+                    } else {
+                        &url
+                    },
+                    false,
+                );
+            }
+            MenuId::OpenImageTab => {
+                let url = self.model().context_image.clone();
+                self.open_tab(
+                    if url.is_empty() {
+                        "mithu://newtab"
+                    } else {
+                        &url
+                    },
+                    false,
+                );
             }
             MenuId::NewWindow | MenuId::OpenLinkWindow => spawn_window(false),
             MenuId::PrivateWindow | MenuId::OpenLinkPrivate => spawn_window(true),
@@ -1405,22 +1552,55 @@ impl App {
             MenuId::Back => self.go_back(),
             MenuId::Forward => self.go_forward(),
             MenuId::Reload => self.reload_or_stop(),
-            MenuId::Find | MenuId::FindNext => {
+            MenuId::Find => {
                 self.model().find_open = true;
+            }
+            MenuId::FindNext => {
+                if self.model().find_open {
+                    self.find_next();
+                } else {
+                    self.model().find_open = true;
+                }
             }
             MenuId::Exit => self.model().quit = true,
             MenuId::CloseTab => {
                 let index = self.model().active;
                 self.close_index(index);
             }
-            MenuId::SavePage | MenuId::SaveLink | MenuId::SaveImage => self.save_active_page(),
+            MenuId::SavePage => self.save_active_page(),
+            MenuId::SaveLink => {
+                let url = self.model().context_link.clone();
+                if url.is_empty() {
+                    self.save_active_page();
+                } else {
+                    self.save_page_url(&url);
+                }
+            }
+            MenuId::SaveImage => {
+                let url = self.model().context_image.clone();
+                if url.is_empty() {
+                    self.save_active_page();
+                } else {
+                    self.save_page_url(&url);
+                }
+            }
             MenuId::Copy | MenuId::Cut | MenuId::Paste | MenuId::SelectAll => self.edit_command(id),
             MenuId::CopyLink | MenuId::CopyLinkAddress | MenuId::CopyImage => {
-                let text = self
-                    .model()
-                    .active()
-                    .map(|tab| tab.url.clone())
-                    .unwrap_or_default();
+                let model = self.model();
+                let context = if id == MenuId::CopyImage {
+                    model.context_image.clone()
+                } else {
+                    model.context_link.clone()
+                };
+                let text = if !context.is_empty() {
+                    context
+                } else {
+                    model
+                        .active()
+                        .map(|tab| tab.url.clone())
+                        .unwrap_or_default()
+                };
+                drop(model);
                 mithu_ui::clipboard::set_text(&text);
             }
             MenuId::PasteAndGo => {
@@ -1587,24 +1767,28 @@ impl App {
     }
 
     fn save_active_page(&mut self) {
-        let (url, dir) = {
+        let url = self
+            .model()
+            .active()
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default();
+        self.save_page_url(&url);
+    }
+
+    fn save_page_url(&mut self, url: &str) {
+        let dir = {
             let model = self.model();
-            let url = model
-                .active()
-                .map(|tab| tab.url.clone())
-                .unwrap_or_default();
-            let dir = if model.prefs.download_dir.is_empty() {
+            if model.prefs.download_dir.is_empty() {
                 mithu_ui::pages::downloads_folder()
             } else {
                 std::path::PathBuf::from(&model.prefs.download_dir)
-            };
-            (url, dir)
+            }
         };
-        match mithu_ui::pages::save_remote(&url, &dir) {
+        match mithu_ui::pages::save_remote(url, &dir) {
             Ok(path) => {
                 let shown = path.display().to_string();
                 let mut model = self.model();
-                model.prefs.note_download(&url, &shown, "done");
+                model.prefs.note_download(url, &shown, "done");
                 model.downloads.push(shown);
                 mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
             }
@@ -1657,6 +1841,7 @@ impl App {
         }
         if model.find_focused {
             model.find_query.push(ch);
+            model.find_count = (0, 0);
             return;
         }
         if model.select_all {
@@ -1674,6 +1859,7 @@ impl App {
         let mut model = self.model();
         if model.find_focused {
             model.find_query.pop();
+            model.find_count = (0, 0);
             return;
         }
         if !model.omnibox_focused {
@@ -1693,8 +1879,64 @@ impl App {
         model.omnibox.remove(byte);
     }
 
+    /// Step the page find in the active webview and refresh the match
+    /// count. The total is counted in the page — a capped scan of the
+    /// visible text, so it tracks `window.find`'s own view of the page
+    /// closely but is not the engine's internal count — and reported
+    /// back over the IPC channel; the current index is tracked here as
+    /// the user steps through the matches.
+    fn find_step(&mut self, backwards: bool) {
+        let query = self.model().find_query.clone();
+        if query.is_empty() {
+            return;
+        }
+        if let Some(webview) = self.active_webview() {
+            let script = format!("window.find({}, false, {})", js_string(&query), backwards);
+            let _ = webview.evaluate_script(&script);
+            let count = format!(
+                "(function () {{ var q = {}; if (!q) return; \
+                 var text = (document.body && document.body.innerText || '').toLowerCase(); \
+                 var needle = q.toLowerCase(); var n = 0; var i = 0; \
+                 while ((i = text.indexOf(needle, i)) >= 0) {{ n += 1; i += needle.length; if (n >= 10000) break; }} \
+                 try {{ window.ipc.postMessage(JSON.stringify({{ kind: 'findcount', total: String(n) }})); }} catch (e) {{}} \
+                 }})()",
+                js_string(&query)
+            );
+            let _ = webview.evaluate_script(&count);
+        }
+        let mut model = self.model();
+        let (current, total) = model.find_count;
+        let current = if backwards {
+            if current <= 1 {
+                total.max(1)
+            } else {
+                current - 1
+            }
+        } else if current == 0 || (total > 0 && current >= total) {
+            1
+        } else {
+            current + 1
+        };
+        model.find_count = (current, total);
+    }
+
+    fn find_next(&mut self) {
+        self.find_step(false);
+    }
+
+    fn find_previous(&mut self) {
+        self.find_step(true);
+    }
+
+    fn close_find(&mut self) {
+        let mut model = self.model();
+        model.find_open = false;
+        model.find_focused = false;
+        model.find_count = (0, 0);
+    }
+
     fn submit(&mut self) {
-        let (find, query, text) = {
+        let (find, _query, text) = {
             let model = self.model();
             if model.find_focused {
                 (true, model.find_query.clone(), String::new())
@@ -1710,10 +1952,7 @@ impl App {
             }
         };
         if find {
-            if let Some(webview) = self.active_webview() {
-                let script = format!("window.find({})", js_string(&query));
-                let _ = webview.evaluate_script(&script);
-            }
+            self.find_next();
             return;
         }
         self.load_in_active(&text);
@@ -1869,6 +2108,9 @@ impl App {
             tab_search: model.tab_search,
             extensions: model.extensions,
             profile: model.profile,
+            page_info: model.page_info,
+            tab_drag: model.tab_drag,
+            find_count: model.find_count,
             suggestions: model.suggestions(),
             suggestion: model.suggestion,
             find_open: model.find_open,
@@ -1963,11 +2205,12 @@ impl App {
     }
 
     fn poll_shared(&mut self) {
-        let (pending, action) = {
+        let (pending, action, context) = {
             let mut model = self.model();
             let pending = std::mem::take(&mut model.pending_tabs);
             let action = model.navigate.take();
-            (pending, action)
+            let context = model.context_event.take();
+            (pending, action, context)
         };
         for url in pending {
             self.open_tab(&url, false);
@@ -1980,6 +2223,35 @@ impl App {
                 self.load_in_active(&action);
             }
         }
+        if let Some((x, y, link, image)) = context {
+            self.open_context_menu(x, y, link, image);
+        }
+    }
+
+    /// Open the frame's context menu for a right-click inside the page.
+    /// The initialization script reports the clicked element; the menu
+    /// kind follows the frame's targeting priority: link first, then
+    /// image, then the page itself. `x`/`y` are the pointer in webview
+    /// coordinates (physical pixels); the frame position adds the chrome
+    /// height the webview sits under.
+    fn open_context_menu(&mut self, x: f32, y: f32, link: String, image: String) {
+        let top = chrome_top(self.model().bookmarks_open, self.scale);
+        {
+            let mut model = self.model();
+            model.context_link = link.clone();
+            model.context_image = image.clone();
+            model.menu_name = if !link.is_empty() {
+                "link".into()
+            } else if !image.is_empty() {
+                "image".into()
+            } else {
+                "page".into()
+            };
+            model.pointer = (x, y + top);
+            model.menu = Some(Popup::Context);
+            model.submenu = None;
+        }
+        self.request_redraw();
     }
 
     fn measuring(&self) -> bool {
@@ -2154,11 +2426,18 @@ impl ApplicationHandler for App {
                 let (hit, tracking) = {
                     let mut model = self.model();
                     model.pointer = point;
-                    let tracking = model.pressed
+                    // A tab press owns the pointer until release: moves
+                    // feed the drag instead of the hover tracking.
+                    if let Some(drag) = &mut model.tab_drag {
+                        drag.move_to(point.0);
+                    }
+                    let tracking = model.tab_drag.is_some()
+                        || model.pressed
                         || model.menu.is_some()
                         || model.tab_search
                         || model.extensions
                         || model.profile
+                        || model.page_info
                         || model.group_editor;
                     (
                         chrome::hit(&self.paint_state(&model), point.0, point.1),
@@ -2186,13 +2465,16 @@ impl ApplicationHandler for App {
                     model.menu_name = name.into();
                     model.menu = Some(Popup::Context);
                     model.submenu = None;
+                } else if button == MouseButton::Middle && state == ElementState::Pressed {
+                    self.click_button(x, y, chrome::PointerButton::Middle);
                 } else if button == MouseButton::Left && state == ElementState::Pressed {
                     self.model().pressed = true;
-                    self.click(x, y);
+                    self.click_button(x, y, chrome::PointerButton::Primary);
                     if self.model().quit {
                         event_loop.exit();
                     }
                 } else if button == MouseButton::Left && state == ElementState::Released {
+                    self.finish_tab_drag();
                     self.model().pressed = false;
                     self.request_redraw();
                 }
@@ -2211,11 +2493,16 @@ impl ApplicationHandler for App {
                     }
                     Key::Named(NamedKey::Escape) => {
                         let mut model = self.model();
-                        model.menu = None;
-                        model.omnibox_focused = false;
-                        model.find_open = false;
-                        model.find_focused = false;
-                        model.tab_search = false;
+                        if model.page_info {
+                            model.page_info = false;
+                        } else {
+                            model.menu = None;
+                            model.omnibox_focused = false;
+                            model.find_open = false;
+                            model.find_focused = false;
+                            model.find_count = (0, 0);
+                            model.tab_search = false;
+                        }
                     }
                     Key::Named(NamedKey::Backspace) if focused || self.model().find_focused => {
                         self.backspace()
@@ -2251,13 +2538,45 @@ impl ApplicationHandler for App {
                         }
                     }
                     Key::Named(NamedKey::F5) => self.reload_or_stop(),
+                    Key::Named(NamedKey::F11) => self.toggle_fullscreen(),
+                    Key::Named(NamedKey::Delete) if ctrl && shift => {
+                        self.load_in_active("mithu://settings/privacy")
+                    }
                     Key::Named(NamedKey::Tab) if ctrl && shift => self.shortcut("prev"),
                     Key::Named(NamedKey::Tab) if ctrl => self.shortcut("next"),
+                    Key::Character(text)
+                        if ctrl
+                            && !shift
+                            && matches!(
+                                text.as_str(),
+                                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
+                            ) =>
+                    {
+                        let digit = text.parse::<usize>().unwrap_or(1);
+                        let count = self.model().tabs.len();
+                        if count > 0 {
+                            let index = if digit == 9 { count - 1 } else { digit - 1 };
+                            self.select_tab(index);
+                        }
+                    }
                     Key::Character(text) if ctrl && shift && text.eq_ignore_ascii_case("n") => {
                         spawn_window(true)
                     }
                     Key::Character(text) if ctrl && text.eq_ignore_ascii_case("n") => {
                         spawn_window(false)
+                    }
+                    Key::Character(text) if ctrl && shift && text.eq_ignore_ascii_case("o") => {
+                        self.load_in_active("mithu://bookmarks")
+                    }
+                    Key::Character(text) if ctrl && text.eq_ignore_ascii_case("s") => {
+                        self.save_active_page()
+                    }
+                    Key::Character(text) if ctrl && text.eq_ignore_ascii_case("g") => {
+                        if self.model().find_open {
+                            self.find_next();
+                        } else {
+                            self.shortcut("find");
+                        }
                     }
                     Key::Character(text) if ctrl && text.eq_ignore_ascii_case("p") => {
                         self.shortcut("print")
@@ -2525,6 +2844,29 @@ fn on_ipc(shared: &Mutex<Model>, id: u64, body: &str) {
                 model.navigate = Some(format!("key:{key}"));
             }
         }
+        "findcount" => {
+            if model.find_open {
+                let total = json_field(body, "total")
+                    .and_then(|text| text.parse::<u32>().ok())
+                    .unwrap_or(0);
+                model.find_count = if total == 0 {
+                    (0, 0)
+                } else {
+                    (model.find_count.0.min(total), total)
+                };
+            }
+        }
+        "context" => {
+            let link = json_field(body, "link").unwrap_or_default();
+            let image = json_field(body, "image").unwrap_or_default();
+            let x = json_field(body, "x")
+                .and_then(|value| value.parse::<f32>().ok())
+                .unwrap_or(0.0);
+            let y = json_field(body, "y")
+                .and_then(|value| value.parse::<f32>().ok())
+                .unwrap_or(0.0);
+            model.context_event = Some((x, y, link, image));
+        }
         _ => {}
     }
 }
@@ -2738,6 +3080,24 @@ const INIT_SCRIPT: &str = r#"(function () {
   document.addEventListener("mouseout", function (event) {
     var node = event.target && event.target.closest ? event.target.closest("a[href]") : null;
     if (node) send({ kind: "status", status: "" });
+  }, true);
+  document.addEventListener("contextmenu", function (event) {
+    var target = event.target;
+    var linkNode = target && target.closest ? target.closest("a[href]") : null;
+    var imageNode = target && target.closest ? target.closest("img") : null;
+    var selection = "";
+    try { selection = String(window.getSelection() || ""); } catch (e) {}
+    send({
+      kind: "context",
+      link: linkNode ? linkNode.href : "",
+      image: imageNode ? (imageNode.currentSrc || imageNode.src || "") : "",
+      selection: selection,
+      x: String(event.clientX * (window.devicePixelRatio || 1)),
+      y: String(event.clientY * (window.devicePixelRatio || 1))
+    });
+    // The frame paints Mithu's own menu for the reported target; keep
+    // the webview's native menu from appearing over it.
+    event.preventDefault();
   }, true);
   window.addEventListener("keydown", function (event) {
     if (!event.ctrlKey && !event.metaKey) return;
