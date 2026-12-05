@@ -1,7 +1,7 @@
 //! Desktop frame shared by the Servo build and Mithu Lite.
 //!
-//! The tab strip, toolbar, omnibox, bookmarks bar, status bubble, and new-tab
-//! page are painted here. Lucide outline icons are rasterized in [`icons`]. Neither
+//! The tab strip, toolbar, omnibox, bookmarks bar, and status bubble are
+//! painted here. Lucide outline icons are rasterized in [`icons`]. Neither
 //! build draws a Google or Chrome mark.
 
 use url::Url;

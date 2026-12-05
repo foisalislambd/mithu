@@ -57,18 +57,23 @@ Photographs 5, 6, and 7 carry a December 2022 date from the camera. The photogra
 
 <table>
   <tr>
-    <td width="33%" valign="top"><strong>One frame</strong><br>Tabs, the toolbar, the address bar, bookmarks, and the status bubble are shared by both desktop editions.</td>
+    <td width="33%" valign="top"><strong>One frame</strong><br>Tabs, the toolbar, the address bar, bookmarks, and the status bubble are shared by both desktop editions. Tabs can be pinned, dragged to reorder, and scrolled when they overflow; the tab search filters by title or address.</td>
     <td width="33%" valign="top"><strong>Your pages</strong><br>Settings, site settings, history, downloads, bookmarks, extensions, and the new tab live at <code>mithu://</code> and stay on this computer.</td>
     <td width="33%" valign="top"><strong>Own mark</strong><br>A cartoon myna perched on a blue globe. The window does not use another browser's name or logo.</td>
   </tr>
   <tr>
     <td valign="top"><strong>Sharp at any scale</strong><br>The frame snaps to whole pixels at 100%, 125%, 150%, and 200%.</td>
-    <td valign="top"><strong>Search you choose</strong><br>The address bar uses DuckDuckGo, Bing, or Wikipedia. A hostname opens as HTTPS.</td>
+    <td valign="top"><strong>Search you choose</strong><br>The address bar uses DuckDuckGo, Bing, Wikipedia, or a custom engine you add. A hostname opens as HTTPS. Suggestions show page titles and complete the address as you type.</td>
     <td valign="top"><strong>Light or dark</strong><br>Theme, font size, zoom, the home button, and the bookmarks bar are saved and applied.</td>
+  </tr>
+  <tr>
+    <td valign="top"><strong>Bookmark editor</strong><br>The star opens a small editor to name the bookmark or remove it, instead of toggling silently.</td>
+    <td valign="top"><strong>Downloads bubble</strong><br>A toolbar button shows each download's size and progress, with open, cancel, retry, and remove.</td>
+    <td valign="top"><strong>Delete browsing data</strong><br>A dialog with time ranges and data types, from the menu or the keyboard.</td>
   </tr>
 </table>
 
-Keyboard: Enter submits the address bar. Alt+Left and Alt+Right walk history. Ctrl+L focuses the address bar, Ctrl+T opens a tab, Ctrl+W closes one, Ctrl+Tab cycles tabs, Ctrl+R reloads, Ctrl+F finds in the page, Ctrl+B toggles the bookmarks bar, Ctrl+D bookmarks the page, Ctrl+H opens history, Ctrl+J opens downloads, and Ctrl+Shift+N opens a private window.
+Keyboard: Enter submits the address bar. Alt+Left and Alt+Right walk history. Ctrl+L focuses the address bar, Ctrl+T opens a tab, Ctrl+W closes one, Ctrl+Shift+T reopens a closed tab, Ctrl+Tab cycles tabs, Ctrl+1 to Ctrl+8 jump to a tab and Ctrl+9 to the last one, Ctrl+R or F5 reloads, Ctrl+F finds in the page and Ctrl+G finds the next match, Ctrl+B toggles the bookmarks bar, Ctrl+D bookmarks the page, Ctrl+Shift+O opens the bookmark manager, Ctrl+H opens history, Ctrl+J opens downloads, Ctrl+S saves the page, Ctrl+Shift+Delete opens Delete browsing data, F11 toggles fullscreen, and Ctrl+Shift+N opens a private window.
 
 ## Editions
 
@@ -132,7 +137,7 @@ The internal pages use the same layout in light and dark.
 
 ## Download
 
-Published desktop builds are on [GitHub Releases](https://github.com/foisalislambd/mithu/releases). The newest published tag is [v0.2.2](https://github.com/foisalislambd/mithu/releases/tag/v0.2.2). This tree is 0.3.0, so the next release is published after that version reaches `main`. Each release includes `SHA256SUMS`. The sums below belong to v0.1.5 only.
+Published desktop builds are on [GitHub Releases](https://github.com/foisalislambd/mithu/releases). The newest published tag is [v0.3.0](https://github.com/foisalislambd/mithu/releases/tag/v0.3.0), and this tree is that version. Each release includes `SHA256SUMS`. The sums below belong to v0.1.5 only.
 
 | Platform | Mithu | Mithu Lite |
 | --- | --- | --- |
@@ -218,8 +223,9 @@ Desktop Linux, macOS, and Windows are what the GitHub releases ship.
 | `crates/ui` | Shared frame, `mithu://` pages, menus, and the mark |
 | `crates/text` | Noto Sans and Noto Sans Bengali, drawn in the frame |
 | `crates/shell` | Servo tabs under that frame |
+| `crates/composite` | Draws the frame over Servo's page on the GPU. Allows `unsafe` for the GL calls |
 | `crates/mobile` | Shared new-tab document for the phone shells |
-| `crates/host` | Win32 console attach. The only crate that allows `unsafe` |
+| `crates/host` | Win32 console attach. Allows `unsafe` for that call |
 | `app/mithu` | Full desktop window |
 | `app/mithu-lite` | Lite desktop window, one OS web view per tab |
 | `mobile/android`, `mobile/ios` | Phone projects |
@@ -227,7 +233,7 @@ Desktop Linux, macOS, and Windows are what the GitHub releases ship.
 | `VERSION.md` | The only version to edit |
 | `assets/brand` | Logo, marks, icons, and the photographs |
 
-Page text uses the Roboto files in `assets/fonts/roboto`. Toolbar icons are filled Material paths under `crates/ui/icons`.
+Page text uses the Roboto files in `assets/fonts/roboto`. Frame icons are the Lucide outline set in `crates/ui/icons/lucide`, rasterized with resvg at the size they are drawn.
 
 ## Releases
 
@@ -253,7 +259,7 @@ Engine progress (Lintel, Reed, Tercel, Gable, Purlin, Transom, Eave, Wainscot) i
 
 Issues and pull requests go to [github.com/foisalislambd/mithu](https://github.com/foisalislambd/mithu). Read [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Report a security problem through [SECURITY.md](SECURITY.md).
 
-The interface stays in English. Workspace crates forbid `unsafe` code, except `crates/host`, which is the Win32 console attach. Do not weaken TLS hostname checks.
+The interface stays in English. Workspace crates forbid `unsafe` code, except `crates/host` (the Win32 console attach) and `crates/composite` (the GL calls). Do not weaken TLS hostname checks.
 
 ## License
 
