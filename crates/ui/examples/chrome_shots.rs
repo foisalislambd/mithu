@@ -23,6 +23,8 @@ struct Scene {
     ntp: bool,
     /// Named tab group with its editor open and a permission prompt.
     group: bool,
+    /// Page-info popup open under the omnibox.
+    page_info: bool,
 }
 
 fn main() {
@@ -42,6 +44,7 @@ fn main() {
         bookmarks: true,
         ntp: false,
         group: false,
+        page_info: false,
     };
     let scenes = [
         Scene { ..base },
@@ -60,6 +63,8 @@ fn main() {
         Scene { name: "dark-newtab-page", dark: true, omnibox: "", secure: Secure::Internal, ntp: true, ..base },
         Scene { name: "light-menu-newtab", omnibox: "", secure: Secure::Internal, menu: true, ntp: true, ..base },
         Scene { name: "light-group-permission", omnibox: "https://example.com/notes", ntp: false, group: true, ..base },
+        Scene { name: "light-page-info", page_info: true, ..base },
+        Scene { name: "light-page-info-http", omnibox: "http://neverssl.com/", secure: Secure::Http, page_info: true, ..base },
     ];
     for scene in scenes {
         let s = scene.scale;
@@ -110,10 +115,13 @@ fn main() {
             tab_search: false,
             extensions: false,
             profile: false,
+            page_info: scene.page_info,
+            tab_drag: None,
             suggestions: Vec::new(),
             suggestion: None,
             find_open: false,
             find_query: String::new(),
+            find_count: (0, 0),
             fonts: &fonts,
             scale: s,
             dark: scene.dark,

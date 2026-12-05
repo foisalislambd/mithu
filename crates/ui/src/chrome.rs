@@ -277,10 +277,18 @@ pub struct State<'a> {
     pub tab_search: bool,
     pub extensions: bool,
     pub profile: bool,
+    /// Page-info popup (opened from the omnibox security chip) is showing.
+    pub page_info: bool,
+    /// In-progress tab drag, mirrored from the host so the strip can paint
+    /// the dragged tab under the pointer.
+    pub tab_drag: Option<TabDrag>,
     pub suggestions: Vec<String>,
     pub suggestion: Option<usize>,
     pub find_open: bool,
     pub find_query: String,
+    /// Latest find result as (current match, total matches), 1-based current.
+    /// (0, 0) until the host reports a result via `set_find_count`.
+    pub find_count: (u32, u32),
     pub fonts: &'a FontBook,
     /// Device pixels per logical pixel. 1.0, 1.25, 1.5, and 2.0 are the ones we snap.
     pub scale: f32,
@@ -290,7 +298,158 @@ pub struct State<'a> {
     pub permission_prompt: &'a str,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+impl State<'_> {
+    /// Record the latest find result: `current` is the 1-based index of the
+    /// active match and `total` the number of matches in the page. Pass
+    /// (0, 0) when a search found nothing or has not run yet; the find bar
+    /// paints that as "0/0".
+    pub fn set_find_count(&mut self, current: u32, total: u32) {
+        self.find_count = if total == 0 { (0, 0) } else { (current, total) };
+    }
+}
+
+/// Pointer travel (DIP) before a pressed tab becomes a drag.
+const TAB_DRAG_THRESHOLD: f32 = 8.0;
+
+/// State of a tab drag, owned by the host and mirrored into `State` for
+/// painting. All coordinates are device pixels, like the rest of the frame.
+/// The host presses a tab (`TabDrag::new`), feeds moves (`move_to`), paints
+/// with the drag in `State::tab_drag`, and on release calls `finish` to learn
+/// the reorder to apply, if any.
+#[derive(Clone, Copy)]
+pub struct TabDrag {
+    /// Index of the dragged tab in the current order.
+    pub tab: usize,
+    /// Pointer x at the press.
+    start_x: f32,
+    /// Current pointer x.
+    pub x: f32,
+    /// Pointer x minus the tab view's left edge at the press.
+    grab_dx: f32,
+    /// Device-pixel distance the pointer must travel before the drag starts.
+    threshold: f32,
+    /// True once the threshold has been crossed.
+    pub active: bool,
+}
+
+impl TabDrag {
+    /// Begin a potential drag of `tab`, pressed at `pointer_x` with the tab
+    /// view's left edge at `tab_view_x` (both device pixels).
+    pub fn new(tab: usize, pointer_x: f32, tab_view_x: f32, scale: f32) -> TabDrag {
+        TabDrag {
+            tab,
+            start_x: pointer_x,
+            x: pointer_x,
+            grab_dx: pointer_x - tab_view_x,
+            threshold: snap(TAB_DRAG_THRESHOLD, scale),
+            active: false,
+        }
+    }
+
+    /// Begin a potential drag from a press on `tab` at `pointer_x`, taking
+    /// the grab offset from the strip's current layout. `None` when the tab
+    /// has no visible geometry (a collapsed group member, or out of range).
+    pub fn begin(state: &State<'_>, tab: usize, pointer_x: f32) -> Option<TabDrag> {
+        let (tabs, _, _) = tab_layout(state.width, &state.tabs, state.scale);
+        let geom = tabs.get(tab)?;
+        if geom.view.w <= 0.0 {
+            return None;
+        }
+        Some(TabDrag::new(tab, pointer_x, geom.view.x, state.scale))
+    }
+
+    /// Feed a pointer move. Returns true while the drag is active (the
+    /// threshold has been crossed at least once).
+    pub fn move_to(&mut self, x: f32) -> bool {
+        self.x = x;
+        if !self.active && (x - self.start_x).abs() >= self.threshold {
+            self.active = true;
+        }
+        self.active
+    }
+
+    /// Left edge of the dragged tab if it followed the pointer freely.
+    pub fn view_x(&self) -> f32 {
+        self.x - self.grab_dx
+    }
+
+    /// The index the dragged tab would occupy if dropped now, expressed as
+    /// its index in the final order: the host applies it as
+    /// `let tab = tabs.remove(from); tabs.insert(to, tab)`.
+    pub fn target_index(&self, state: &State<'_>) -> usize {
+        let (tabs, _, _) = tab_layout(state.width, &state.tabs, state.scale);
+        let Some(geom) = tabs.get(self.tab) else { return self.tab };
+        if geom.view.w <= 0.0 {
+            return self.tab;
+        }
+        let visible: Vec<usize> = (0..tabs.len()).filter(|&index| tabs[index].view.w > 0.0).collect();
+        let others: Vec<usize> = visible.iter().copied().filter(|&index| index != self.tab).collect();
+        if others.is_empty() {
+            return self.tab;
+        }
+        let rank = drag_rank(self, &tabs, &visible, &others);
+        if rank < others.len() {
+            let anchor = others[rank];
+            // Insert immediately before `anchor` in the post-removal order.
+            if anchor > self.tab { anchor - 1 } else { anchor }
+        } else {
+            // Drop after the last remaining tab.
+            let anchor = others[others.len() - 1];
+            if anchor > self.tab { anchor } else { anchor + 1 }
+        }
+    }
+
+    /// End the drag: `Some((from, to))` when the drop reorders the strip,
+    /// `None` when the drag never started or the tab lands back on its own
+    /// slot. Indices follow `target_index`'s remove/insert convention.
+    pub fn finish(&self, state: &State<'_>) -> Option<(usize, usize)> {
+        if !self.active {
+            return None;
+        }
+        let to = self.target_index(state);
+        if to == self.tab { None } else { Some((self.tab, to)) }
+    }
+}
+
+/// How many of the remaining tabs the dragged tab has passed: with the
+/// dragged tab lifted out, the others occupy consecutive "closed rank"
+/// slots from the first slot; the rank counts their centers that lie left
+/// of the dragged tab's center.
+fn drag_rank(drag: &TabDrag, tabs: &[TabGeom], visible: &[usize], others: &[usize]) -> usize {
+    let geom = &tabs[drag.tab];
+    let step = slot_step(tabs, visible);
+    let origin = tabs[visible[0]].view.x;
+    let center = drag_view_x(drag, tabs, visible) + geom.view.w / 2.0;
+    let mut rank = 0;
+    for slot in 0..others.len() {
+        if origin + slot as f32 * step + geom.view.w / 2.0 < center {
+            rank += 1;
+        } else {
+            break;
+        }
+    }
+    rank
+}
+
+/// Distance between the left edges of consecutive visible tab views.
+fn slot_step(tabs: &[TabGeom], visible: &[usize]) -> f32 {
+    if visible.len() < 2 {
+        return 0.0;
+    }
+    tabs[visible[1]].view.x - tabs[visible[0]].view.x
+}
+
+/// The dragged tab's left edge, clamped so the tab stays inside the strip's
+/// slot range.
+fn drag_view_x(drag: &TabDrag, tabs: &[TabGeom], visible: &[usize]) -> f32 {
+    let Some(&first) = visible.first() else { return drag.view_x() };
+    let Some(&last) = visible.last() else { return drag.view_x() };
+    let lo = tabs[first].view.x;
+    let hi = tabs[last].view.x;
+    drag.view_x().clamp(lo, hi)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hit {
     Drag,
     Minimize,
@@ -305,6 +464,8 @@ pub enum Hit {
     Reload,
     Home,
     Omnibox,
+    /// The omnibox security chip: toggles the page-info popup.
+    PageInfo,
     Star,
     Extensions,
     Profile,
@@ -314,6 +475,11 @@ pub enum Hit {
     SubmenuItem(usize),
     Zoom(i8),
     Suggestion(usize),
+    /// Find bar buttons: the same actions as Shift+Enter, Enter, and Esc
+    /// while the find bar has focus.
+    FindPrevious,
+    FindNext,
+    FindClose,
     Panel,
     Content,
     GroupBar(usize),
@@ -407,6 +573,9 @@ pub fn paint(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     if state.profile {
         paint_profile_card(pixels, width, height, state);
     }
+    if state.page_info {
+        paint_page_info(pixels, width, height, state);
+    }
     if let Some(popup) = state.menu {
         paint_menu(pixels, width, height, state, popup);
     }
@@ -420,9 +589,58 @@ pub fn paint(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     paint_tooltips(pixels, width, height, state, &tools);
 }
 
+fn shift_geom(geom: &mut TabGeom, dx: f32) {
+    if dx == 0.0 {
+        return;
+    }
+    geom.view.x += dx;
+    geom.rect.x += dx;
+    geom.close.x += dx;
+    geom.favicon.x += dx;
+    geom.title_left += dx;
+    geom.title_right += dx;
+}
+
+/// The tab layout the strip paints with. While a drag is active, the other
+/// tabs close ranks around the insertion slot (the dragged tab's target
+/// rank) and the dragged tab itself follows the pointer, clamped to the
+/// strip's slot range.
+fn strip_layout(state: &State<'_>) -> (Vec<TabGeom>, Rect, Rect) {
+    let (mut tabs, plus, search) = tab_layout(state.width, &state.tabs, state.scale);
+    let Some(drag) = state.tab_drag.filter(|drag| drag.active) else {
+        return (tabs, plus, search);
+    };
+    let Some(geom) = tabs.get(drag.tab) else { return (tabs, plus, search) };
+    if geom.view.w <= 0.0 {
+        return (tabs, plus, search);
+    }
+    let visible: Vec<usize> = (0..tabs.len()).filter(|&index| tabs[index].view.w > 0.0).collect();
+    let others: Vec<usize> = visible.iter().copied().filter(|&index| index != drag.tab).collect();
+    if others.is_empty() {
+        return (tabs, plus, search);
+    }
+    let step = slot_step(&tabs, &visible);
+    let origin = tabs[visible[0]].view.x;
+    let rank = drag_rank(&drag, &tabs, &visible, &others);
+    // Final visible order: the others in order, the dragged tab at `rank`.
+    // Each visible tab paints at its final-order slot; the dragged tab
+    // paints under the pointer instead.
+    let mut order: Vec<usize> = others.clone();
+    order.insert(rank, drag.tab);
+    for (slot, &index) in order.iter().enumerate() {
+        let dx = if index == drag.tab {
+            drag_view_x(&drag, &tabs, &visible) - tabs[index].view.x
+        } else {
+            origin + slot as f32 * step - tabs[index].view.x
+        };
+        shift_geom(&mut tabs[index], dx);
+    }
+    (tabs, plus, search)
+}
+
 fn paint_tab_strip(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     let p = pal();
-    let (tabs, plus, search) = tab_layout(state.width, &state.tabs, state.scale);
+    let (tabs, plus, search) = strip_layout(state);
     let hovered_tab = tab_under(state.active, state.pointer, &tabs);
 
     // Tab search sits at the leading edge of the strip (Windows/Linux layout).
@@ -454,8 +672,18 @@ fn paint_tab_strip(pixels: &mut [u32], width: u32, height: u32, state: &State<'_
             fill_path(pixels, width, height, &path, p.toolbar, 255);
         }
     }
+    let dragging = state.tab_drag.filter(|drag| drag.active).map(|drag| drag.tab);
     for &index in &visible {
+        if Some(index) == dragging {
+            continue;
+        }
         paint_tab_contents(pixels, width, height, state, &tabs[index], index, hovered_tab == Some(index));
+    }
+    // The dragged tab paints last, on top of the neighbours it overlaps.
+    if let Some(index) = dragging {
+        if let Some(geom) = tabs.get(index).filter(|geom| geom.rect.w > 0.0) {
+            paint_tab_contents(pixels, width, height, state, geom, index, true);
+        }
     }
 
     strip_button(pixels, width, height, state, plus, Kind::Plus, dip(FAVICON));
@@ -567,6 +795,29 @@ fn strip_button(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>, 
     centered_icon(pixels, width, height, rect, kind, icon, p.text);
 }
 
+/// The omnibox security chip's rect, when the chip is shown: the field is
+/// unfocused and displays a URL. While editing, or when the field is empty,
+/// the leading decoration is a search glyph instead and there is no chip.
+fn security_chip(state: &State<'_>, tools: &Tools) -> Option<Rect> {
+    if state.omnibox_focused || omnibox_text(&state.omnibox).is_empty() {
+        return None;
+    }
+    let a = tools.address;
+    let cy = a.y + a.h / 2.0;
+    let chip_h = dip(PAGE_INFO_BUTTON);
+    let label = match state.secure {
+        Secure::Https => "",
+        Secure::Http => "Not secure",
+        Secure::Internal => "Mithu",
+    };
+    let chip_w = if label.is_empty() {
+        chip_h
+    } else {
+        (dip(6.0) + dip(LOCATION_ICON) + dip(4.0) + text_width(state.fonts, label, MENU_FONT) + dip(8.0)).round()
+    };
+    Some(Rect { x: a.x + dip(LEADING_EDGE), y: (cy - chip_h / 2.0).round(), w: chip_w, h: chip_h })
+}
+
 fn paint_omnibox(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>, tools: &Tools, popup_open: bool) {
     let p = pal();
     let a = tools.address;
@@ -600,9 +851,9 @@ fn paint_omnibox(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>,
             Secure::Http => (Some(Kind::NotSecure), "Not secure"),
             Secure::Internal => (None, "Mithu"),
         };
-        let label_w = if label.is_empty() { 0.0 } else { text_width(state.fonts, label, MENU_FONT) };
-        let chip_w = if label.is_empty() { chip_h } else { (dip(6.0) + icon + dip(4.0) + label_w + dip(8.0)).round() };
-        let chip = Rect { x: chip_x, y: chip_y, w: chip_w, h: chip_h };
+        // Same geometry the hit test uses; this branch only runs when the
+        // chip is shown, so the fallback is unreachable.
+        let chip = security_chip(state, tools).unwrap_or(Rect { x: chip_x, y: chip_y, w: chip_h, h: chip_h });
         if chip.contains(state.pointer.0, state.pointer.1) {
             fill_round_alpha(pixels, width, height, chip.x, chip.y, chip.w, chip.h, chip_h / 2.0, p.ink.0, p.ink.1.saturating_mul(2));
         }
@@ -783,6 +1034,9 @@ pub fn hit(state: &State<'_>, x: f32, y: f32) -> Hit {
     if state.profile && profile_rect(state).contains(x, y) {
         return Hit::Panel;
     }
+    if state.page_info && page_info_rect(state).contains(x, y) {
+        return Hit::Panel;
+    }
     if state.omnibox_focused && !state.suggestions.is_empty() {
         let rect = suggestion_rows_rect(state, tools.address);
         if rect.contains(x, y) {
@@ -790,6 +1044,24 @@ pub fn hit(state: &State<'_>, x: f32, y: f32) -> Hit {
             if index >= 0 && (index as usize) < state.suggestions.len() {
                 return Hit::Suggestion(index as usize);
             }
+            return Hit::Panel;
+        }
+    }
+    if state.find_open {
+        let rect = find_rect(state);
+        if rect.contains(x, y) {
+            let buttons = find_buttons(state);
+            if buttons[0].contains(x, y) {
+                return Hit::FindPrevious;
+            }
+            if buttons[1].contains(x, y) {
+                return Hit::FindNext;
+            }
+            if buttons[2].contains(x, y) {
+                return Hit::FindClose;
+            }
+            // The rest of the bar (its text field) swallows the click so it
+            // never falls through to the page.
             return Hit::Panel;
         }
     }
@@ -844,6 +1116,11 @@ pub fn hit(state: &State<'_>, x: f32, y: f32) -> Hit {
         if tools.menu.contains(x, y) {
             return Hit::Menu;
         }
+        if let Some(chip) = security_chip(state, &tools) {
+            if chip.contains(x, y) {
+                return Hit::PageInfo;
+            }
+        }
         if tools.address.contains(x, y) {
             return Hit::Omnibox;
         }
@@ -854,6 +1131,39 @@ pub fn hit(state: &State<'_>, x: f32, y: f32) -> Hit {
             if rect.contains(x, y) {
                 return Hit::Bookmark(index);
             }
+        }
+        return Hit::None;
+    }
+    if y >= content_chrome(state) {
+        Hit::Content
+    } else {
+        Hit::None
+    }
+}
+
+/// Which pointer button a press used. The frame itself is button-agnostic
+/// except for the middle button, which has tab-strip semantics of its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PointerButton {
+    Primary,
+    Middle,
+    Secondary,
+}
+
+/// Hit test for a press of a specific button. Primary and secondary presses
+/// resolve exactly like `hit`. A middle press on a tab closes it (the same
+/// path as the tab's close button); a middle press elsewhere in the frame is
+/// swallowed, except over the page area, where it reports `Hit::Content` so
+/// the host can give it page semantics (Chromium starts autoscroll).
+pub fn hit_with_button(state: &State<'_>, x: f32, y: f32, button: PointerButton) -> Hit {
+    if button != PointerButton::Middle {
+        return hit(state, x, y);
+    }
+    begin_paint(state);
+    if y < dip(TAB_H) {
+        let (tabs, _, _) = tab_layout(state.width, &state.tabs, state.scale);
+        if let Some(index) = tab_under(state.active, (x, y), &tabs) {
+            return Hit::CloseTab(index);
         }
         return Hit::None;
     }
@@ -894,10 +1204,13 @@ fn shallow<'a>(state: &State<'a>) -> State<'a> {
         tab_search: false,
         extensions: false,
         profile: false,
+        page_info: false,
+        tab_drag: None,
         suggestions: Vec::new(),
         suggestion: None,
         find_open: false,
         find_query: String::new(),
+        find_count: (0, 0),
         fonts: state.fonts,
         scale: state.scale,
         dark: state.dark,
@@ -1166,6 +1479,26 @@ fn find_rect(state: &State<'_>) -> Rect {
     Rect { x: state.width - w - dip(16.0), y: content_chrome(state) - dip(1.0), w, h: dip(48.0) }
 }
 
+/// The find bar's three buttons — previous, next, close — in paint order.
+/// Shared by the painter and the hit test so they cannot drift apart.
+fn find_buttons(state: &State<'_>) -> [Rect; 3] {
+    let r = find_rect(state);
+    let cy = r.y + r.h / 2.0;
+    let mut x = r.right() - dip(12.0) - dip(28.0) * 3.0;
+    let mut cells = [Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; 3];
+    for cell in &mut cells {
+        *cell = Rect { x, y: (cy - dip(14.0)).round(), w: dip(28.0), h: dip(28.0) };
+        x += dip(28.0);
+    }
+    cells
+}
+
+/// The find bar's match counter: "3/12" once the host reports results, and
+/// "0/0" for the no-result state (nothing searched yet, or no matches).
+fn find_count_text(current: u32, total: u32) -> String {
+    if total == 0 { "0/0".into() } else { format!("{current}/{total}") }
+}
+
 fn paint_find(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     let p = pal();
     let r = find_rect(state);
@@ -1173,17 +1506,16 @@ fn paint_find(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     let cy = r.y + r.h / 2.0;
     let text = if state.find_query.is_empty() { "Find in page" } else { state.find_query.as_str() };
     let color = if state.find_query.is_empty() { p.text_secondary } else { p.text };
-    let controls = r.right() - dip(12.0) - dip(28.0) * 3.0 - dip(8.0);
+    let buttons = find_buttons(state);
+    let controls = buttons[0].x - dip(8.0);
     draw_text_fade(pixels, width, height, state.fonts, r.x + dip(16.0), text_baseline(cy, MENU_FONT), MENU_FONT, color, text, r.x + dip(16.0), controls - dip(48.0), dip(12.0));
     if !state.find_query.is_empty() {
-        let count = "0/0";
-        let cw = text_width(state.fonts, count, UI_FONT);
-        draw_text(pixels, width, height, state.fonts, controls - cw - dip(8.0), text_baseline(cy, UI_FONT), UI_FONT, p.text_secondary, count);
+        let count = find_count_text(state.find_count.0, state.find_count.1);
+        let cw = text_width(state.fonts, &count, UI_FONT);
+        draw_text(pixels, width, height, state.fonts, controls - cw - dip(8.0), text_baseline(cy, UI_FONT), UI_FONT, p.text_secondary, &count);
     }
     fill_rect(pixels, width, height, controls, (cy - dip(12.0)).round(), dip(1.0).max(1.0), dip(24.0), p.divider);
-    let mut x = controls + dip(8.0);
-    for glyph in 0..3 {
-        let cell = Rect { x, y: (cy - dip(14.0)).round(), w: dip(28.0), h: dip(28.0) };
+    for (glyph, cell) in buttons.into_iter().enumerate() {
         if cell.contains(state.pointer.0, state.pointer.1) {
             let (cx, ccy) = cell.center();
             fill_circle_alpha(pixels, width, height, cx, ccy, cell.w / 2.0, p.ink.0, p.ink.1);
@@ -1193,7 +1525,6 @@ fn paint_find(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
             1 => chevron(pixels, width, height, cell, Dir::Down, p.text_secondary),
             _ => centered_icon(pixels, width, height, cell, Kind::CloseTab, dip(16.0), p.text_secondary),
         }
-        x += dip(28.0);
     }
 }
 
@@ -1336,6 +1667,51 @@ fn paint_profile_card(pixels: &mut [u32], width: u32, height: u32, state: &State
         icons::blit(pixels, width, height, row.x + dip(20.0), (cy - dip(10.0)).round(), dip(20.0), kind, p.text_secondary);
         draw_text(pixels, width, height, state.fonts, row.x + dip(56.0), text_baseline(cy, MENU_FONT), MENU_FONT, p.text, label);
         y += dip(MENU_ROW);
+    }
+}
+
+/// Page-info popup: anchored under the omnibox, left-aligned with it, like
+/// Chromium's bubble anchored to the security chip.
+fn page_info_rect(state: &State<'_>) -> Rect {
+    let tools = toolbar(state.width, state.scale, state.show_home);
+    let w = dip(360.0);
+    let x = tools.address.x.min(state.width - w - dip(8.0)).max(dip(8.0));
+    Rect { x, y: tools.address.bottom() + dip(6.0), w, h: dip(112.0) }
+}
+
+fn paint_page_info(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
+    let p = pal();
+    let rect = page_info_rect(state);
+    elevated(pixels, width, height, rect, dip(BUBBLE_RADIUS), p.popup);
+    let left = rect.x + dip(20.0);
+    let right = rect.right() - dip(20.0);
+    // Title: the host for web pages, the address itself for internal ones.
+    let shown = omnibox_text(&state.omnibox);
+    let (host, _) = split_display_url(shown);
+    let title = if host.is_empty() { "New Tab" } else { host };
+    draw_text_fade(pixels, width, height, state.fonts, left, rect.y + dip(34.0), 15.0, p.text, title, left, right, dip(12.0));
+    // Security state, mirroring the chip's three states.
+    let cy = rect.y + dip(64.0);
+    let icon = dip(LOCATION_ICON);
+    let icon_y = (cy - icon / 2.0).round();
+    let (label, label_color) = match state.secure {
+        Secure::Https => {
+            icons::blit(pixels, width, height, left, icon_y, icon, Kind::PageInfo, p.text_secondary);
+            ("Connection is secure", p.text)
+        }
+        Secure::Http => {
+            icons::blit(pixels, width, height, left, icon_y, icon, Kind::NotSecure, p.text_secondary);
+            ("Connection is not secure", p.text)
+        }
+        Secure::Internal => {
+            crate::brand::blit(pixels, width, height, left, icon_y, icon, icon, crate::brand::mark());
+            ("Internal Mithu page", p.text)
+        }
+    };
+    draw_text_fade(pixels, width, height, state.fonts, left + icon + dip(12.0), text_baseline(cy, MENU_FONT), MENU_FONT, label_color, label, left + icon + dip(12.0), right, dip(12.0));
+    // The full address, dimmed, under the security line.
+    if !shown.is_empty() {
+        draw_text_fade(pixels, width, height, state.fonts, left, rect.y + dip(94.0), UI_FONT, p.text_secondary, shown, left, right, dip(12.0));
     }
 }
 
@@ -2062,10 +2438,13 @@ mod tests {
                 tab_search: false,
                 extensions: false,
                 profile: false,
+                page_info: false,
+                tab_drag: None,
                 suggestions: Vec::new(),
                 suggestion: None,
                 find_open: false,
                 find_query: String::new(),
+                find_count: (0, 0),
                 fonts,
                 scale: 1.0,
                 dark,
@@ -2196,5 +2575,260 @@ mod tests {
             let label = text_width(&fonts, "Downloads", 13.0);
             assert!(dip(52.0) + label < menu.w, "menu text fits at {scale}");
         }
+    }
+
+    #[test]
+    fn find_count_text_formats_the_result() {
+        assert_eq!(find_count_text(3, 12), "3/12");
+        assert_eq!(find_count_text(1, 1), "1/1");
+        assert_eq!(find_count_text(12, 12), "12/12");
+        // Nothing searched yet, or no matches: the "0/0" state.
+        assert_eq!(find_count_text(0, 0), "0/0");
+    }
+
+    #[test]
+    fn find_count_setter_records_and_clears_results() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1280.0, 720.0, false);
+        assert_eq!(state.find_count, (0, 0));
+        state.set_find_count(3, 12);
+        assert_eq!(state.find_count, (3, 12));
+        // A search with no matches reports the (0, 0) state, whatever the
+        // caller passes as the current index.
+        state.set_find_count(1, 0);
+        assert_eq!(state.find_count, (0, 0));
+    }
+
+    #[test]
+    fn find_bar_paints_the_reported_count() {
+        let fonts = FontBook::bundled();
+        let (w, h) = (1280u32, 720u32);
+        let render = |count: (u32, u32)| {
+            let mut state = test_state(&fonts, w as f32, h as f32, false);
+            state.find_open = true;
+            state.find_query = "rust".into();
+            state.find_count = count;
+            let mut pixels = vec![0u32; (w * h) as usize];
+            paint(&mut pixels, w, h, &state);
+            pixels
+        };
+        // "0/0" and "3/12" rasterize differently: the count comes from the
+        // state, not from a hardcoded string.
+        assert_ne!(render((0, 0)), render((3, 12)));
+    }
+
+    #[test]
+    fn find_bar_buttons_are_hit_tested() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1280.0, 720.0, false);
+        state.find_open = true;
+        state.find_query = "rust".into();
+        let buttons = find_buttons(&state);
+        let center = |rect: Rect| (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+        let (x, y) = center(buttons[0]);
+        assert_eq!(hit(&state, x, y), Hit::FindPrevious);
+        let (x, y) = center(buttons[1]);
+        assert_eq!(hit(&state, x, y), Hit::FindNext);
+        let (x, y) = center(buttons[2]);
+        assert_eq!(hit(&state, x, y), Hit::FindClose);
+        // The text field swallows clicks instead of leaking them to the page.
+        let rect = find_rect(&state);
+        assert_eq!(hit(&state, rect.x + 24.0, rect.y + rect.h / 2.0), Hit::Panel);
+        // Below the bar the page gets its clicks back.
+        assert_eq!(hit(&state, rect.x + 24.0, rect.bottom() + 40.0), Hit::Content);
+        // A closed find bar hit-tests nothing.
+        state.find_open = false;
+        let (x, y) = center(buttons[1]);
+        assert_eq!(hit(&state, x, y), Hit::Content);
+    }
+
+    #[test]
+    fn security_chip_hit_opens_page_info() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1280.0, 720.0, false);
+        let tools = toolbar(state.width, state.scale, state.show_home);
+        let chip = security_chip(&state, &tools).expect("chip shown for an https page");
+        let (cx, cy) = chip.center();
+        assert_eq!(hit(&state, cx, cy), Hit::PageInfo);
+        // The rest of the field still focuses the omnibox.
+        assert_eq!(hit(&state, chip.right() + 120.0, cy), Hit::Omnibox);
+        // While editing there is no chip: the same point just focuses.
+        state.omnibox_focused = true;
+        assert!(security_chip(&state, &tools).is_none());
+        assert_eq!(hit(&state, cx, cy), Hit::Omnibox);
+    }
+
+    #[test]
+    fn security_chip_widens_for_labelled_states() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1280.0, 720.0, false);
+        let tools = toolbar(state.width, state.scale, state.show_home);
+        let https = security_chip(&state, &tools).expect("https chip");
+        state.secure = Secure::Http;
+        let http = security_chip(&state, &tools).expect("http chip");
+        assert!(http.w > https.w, "the Not secure label widens the chip");
+        let (cx, cy) = http.center();
+        assert_eq!(hit(&state, cx, cy), Hit::PageInfo);
+        state.secure = Secure::Internal;
+        state.omnibox = "mithu://settings".into();
+        assert!(security_chip(&state, &tools).is_some());
+        // An empty field shows the search glyph instead of a chip.
+        state.omnibox = String::new();
+        assert!(security_chip(&state, &tools).is_none());
+    }
+
+    #[test]
+    fn page_info_popup_swallows_clicks_and_anchors_under_the_omnibox() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1280.0, 720.0, false);
+        state.page_info = true;
+        let rect = page_info_rect(&state);
+        let tools = toolbar(state.width, state.scale, state.show_home);
+        assert_eq!(rect.x, tools.address.x);
+        assert!(rect.y > tools.address.bottom());
+        let (cx, cy) = rect.center();
+        assert_eq!(hit(&state, cx, cy), Hit::Panel);
+        // The chip stays live so the host can toggle the popup closed.
+        let chip = security_chip(&state, &tools).expect("chip");
+        let (chip_x, chip_y) = chip.center();
+        assert_eq!(hit(&state, chip_x, chip_y), Hit::PageInfo);
+        // A click far away resolves normally; dismissing is the host's call.
+        assert_eq!(hit(&state, 640.0, 600.0), Hit::Content);
+    }
+
+    #[test]
+    fn page_info_popup_paints_the_popup_surface() {
+        let fonts = FontBook::bundled();
+        let (w, h) = (1280u32, 720u32);
+        let mut state = test_state(&fonts, w as f32, h as f32, false);
+        let rect = page_info_rect(&state);
+        let (cx, cy) = rect.center();
+        let sample = (cy as u32 * w + cx as u32) as usize;
+        let mut pixels = vec![0u32; (w * h) as usize];
+        paint(&mut pixels, w, h, &state);
+        assert_eq!(pixels[sample], 0, "no popup, no paint");
+        state.page_info = true;
+        paint(&mut pixels, w, h, &state);
+        assert_eq!(pixels[sample], LIGHT.popup);
+    }
+
+    #[test]
+    fn middle_click_closes_the_tab_under_the_pointer() {
+        let fonts = FontBook::bundled();
+        let state = test_state(&fonts, 1600.0, 720.0, false);
+        let (tabs, plus, _) = tab_layout(state.width, &state.tabs, state.scale);
+        let (cx, cy) = tabs[1].rect.center();
+        assert_eq!(hit_with_button(&state, cx, cy, PointerButton::Middle), Hit::CloseTab(1));
+        // The other buttons keep their meaning at the same point.
+        assert_eq!(hit_with_button(&state, cx, cy, PointerButton::Primary), Hit::Tab(1));
+        assert_eq!(hit_with_button(&state, cx, cy, PointerButton::Secondary), Hit::Tab(1));
+        // The close button's own area closes for the middle button too.
+        let (bx, by) = tabs[1].close.center();
+        assert_eq!(hit_with_button(&state, bx, by, PointerButton::Middle), Hit::CloseTab(1));
+        // Elsewhere the middle button activates nothing in the frame: not
+        // the new-tab button, not the toolbar; the page keeps the point.
+        let (px, py) = plus.center();
+        assert_eq!(hit_with_button(&state, px, py, PointerButton::Middle), Hit::None);
+        assert_eq!(hit_with_button(&state, 20.0, 60.0, PointerButton::Middle), Hit::None);
+        assert_eq!(hit_with_button(&state, 800.0, 400.0, PointerButton::Middle), Hit::Content);
+    }
+
+    #[test]
+    fn tab_drag_starts_only_past_the_threshold() {
+        let (tabs, _, _) = tab_layout(1600.0, &plain_tabs(4), 1.0);
+        let view_x = tabs[1].view.x;
+        let mut drag = TabDrag::new(1, view_x + 40.0, view_x, 1.0);
+        assert!(!drag.active);
+        assert!(!drag.move_to(view_x + 47.0), "7px is still a press");
+        assert!(drag.move_to(view_x + 48.0), "8px starts the drag");
+        assert!(drag.active);
+        // Once active it stays active until the host ends the drag.
+        assert!(drag.move_to(view_x + 41.0));
+    }
+
+    #[test]
+    fn tab_drag_target_follows_the_pointer() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1600.0, 720.0, false);
+        state.tabs = plain_tabs(4);
+        let (tabs, _, _) = tab_layout(state.width, &state.tabs, state.scale);
+        let view_x = tabs[1].view.x;
+        let step = tabs[1].view.x - tabs[0].view.x;
+        let mut drag = TabDrag::new(1, view_x + 40.0, view_x, 1.0);
+        // Not moved: no reorder.
+        assert_eq!(drag.target_index(&state), 1);
+        assert_eq!(drag.finish(&state), None);
+        // One slot right: past the next tab's closed-rank center.
+        drag.move_to(view_x + 40.0 + step);
+        assert_eq!(drag.target_index(&state), 2);
+        assert_eq!(drag.finish(&state), Some((1, 2)));
+        // All the way left, then all the way right.
+        drag.move_to(tabs[0].view.x);
+        assert_eq!(drag.target_index(&state), 0);
+        assert_eq!(drag.finish(&state), Some((1, 0)));
+        drag.move_to(1590.0);
+        assert_eq!(drag.target_index(&state), 3);
+        assert_eq!(drag.finish(&state), Some((1, 3)));
+        // Back on its own slot: active, but no reorder.
+        drag.move_to(view_x + 40.0);
+        assert_eq!(drag.target_index(&state), 1);
+        assert_eq!(drag.finish(&state), None);
+    }
+
+    #[test]
+    fn tab_drag_reorder_applies_with_remove_and_insert() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1600.0, 720.0, false);
+        state.tabs = plain_tabs(4);
+        let (tabs, _, _) = tab_layout(state.width, &state.tabs, state.scale);
+        let step = tabs[1].view.x - tabs[0].view.x;
+        let mut drag = TabDrag::new(0, tabs[0].view.x + 40.0, tabs[0].view.x, 1.0);
+        drag.move_to(tabs[0].view.x + 40.0 + 2.0 * step);
+        let (from, to) = drag.finish(&state).expect("the drag reorders");
+        let mut order = vec!["a", "b", "c", "d"];
+        let tab = order.remove(from);
+        order.insert(to, tab);
+        assert_eq!(order, ["b", "c", "a", "d"]);
+    }
+
+    #[test]
+    fn tab_drag_begin_uses_the_tab_view_origin() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1600.0, 720.0, false);
+        state.tabs = plain_tabs(4);
+        let (tabs, _, _) = tab_layout(state.width, &state.tabs, state.scale);
+        let drag = TabDrag::begin(&state, 2, tabs[2].view.x + 30.0).expect("visible tab");
+        assert_eq!(drag.tab, 2);
+        assert_eq!(drag.view_x(), tabs[2].view.x);
+        // A collapsed tab has no view to grab.
+        state.tabs[1].collapsed = true;
+        assert!(TabDrag::begin(&state, 1, 100.0).is_none());
+    }
+
+    #[test]
+    fn strip_layout_shifts_neighbours_while_dragging() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1600.0, 720.0, false);
+        state.tabs = plain_tabs(4);
+        let (base, _, _) = tab_layout(state.width, &state.tabs, state.scale);
+        let step = base[1].view.x - base[0].view.x;
+        let mut drag = TabDrag::new(1, base[1].view.x + 40.0, base[1].view.x, 1.0);
+        drag.move_to(base[1].view.x + 40.0 + step);
+        state.tab_drag = Some(drag);
+        let (tabs, _, _) = strip_layout(&state);
+        // The dragged tab follows the pointer one slot right...
+        assert_eq!(tabs[1].view.x, base[2].view.x);
+        // ...the tab it passed closes into the vacated slot...
+        assert_eq!(tabs[2].view.x, base[1].view.x);
+        // ...and the rest stay put.
+        assert_eq!(tabs[0].view.x, base[0].view.x);
+        assert_eq!(tabs[3].view.x, base[3].view.x);
+        // A sub-threshold press changes nothing.
+        let mut press = TabDrag::new(1, base[1].view.x + 40.0, base[1].view.x, 1.0);
+        press.move_to(base[1].view.x + 42.0);
+        state.tab_drag = Some(press);
+        let (tabs, _, _) = strip_layout(&state);
+        assert_eq!(tabs[1].view.x, base[1].view.x);
+        assert_eq!(tabs[2].view.x, base[2].view.x);
     }
 }
