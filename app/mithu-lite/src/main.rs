@@ -493,6 +493,12 @@ struct Model {
     extensions: bool,
     profile: bool,
     page_info: bool,
+    downloads_open: bool,
+    bookmark_editor: Option<chrome::BookmarkEditor>,
+    clear_data: Option<chrome::ClearData>,
+    /// Deadline for the transient zoom bubble; `about_to_wait` drops
+    /// it (with a generation bump) once it passes.
+    zoom_until: Option<Instant>,
     /// Potential or in-progress tab drag, mirrored into the frame state.
     tab_drag: Option<chrome::TabDrag>,
     /// Find result as (current, total): the total is counted in the page
@@ -558,6 +564,10 @@ impl Model {
             extensions: false,
             profile: false,
             page_info: false,
+            downloads_open: false,
+            bookmark_editor: None,
+            clear_data: None,
+            zoom_until: None,
             tab_drag: None,
             find_count: (0, 0),
             context_link: String::new(),
@@ -878,34 +888,54 @@ impl App {
                     wry::NewWindowResponse::Deny
                 }
             })
-            .with_download_started_handler(|url, path| {
-                // An unknown `mithu://` URL used to be handed to the download
-                // machinery and never finished. Internal pages are not files.
-                if url.starts_with("mithu:") || url.starts_with("about:") {
-                    return false;
+            .with_download_started_handler({
+                let shared = shared.clone();
+                move |url, path| {
+                    // An unknown `mithu://` URL used to be handed to the download
+                    // machinery and never finished. Internal pages are not files.
+                    if url.starts_with("mithu:") || url.starts_with("about:") {
+                        return false;
+                    }
+                    let name = suggested_name(&url, path);
+                    let prefs = mithu_ui::pages::load(&mithu_ui::pages::path());
+                    if prefs.download_dir.is_empty() {
+                        *path = unique_download(&name);
+                    } else {
+                        let dir = PathBuf::from(&prefs.download_dir);
+                        let _ = std::fs::create_dir_all(&dir);
+                        *path = dir.join(name);
+                    }
+                    // Record the start so the downloads bubble can
+                    // show the transfer. Wry reports no progress
+                    // events, so the row stays indeterminate until
+                    // the completion handler lands the final size.
+                    let shown = path.display().to_string();
+                    let mut model = lock(&shared);
+                    model.prefs.note_download(&url, &shown, "progressing");
+                    mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
+                    model.generation += 1;
+                    true
                 }
-                let name = suggested_name(&url, path);
-                let prefs = mithu_ui::pages::load(&mithu_ui::pages::path());
-                if prefs.download_dir.is_empty() {
-                    *path = unique_download(&name);
-                } else {
-                    let dir = PathBuf::from(&prefs.download_dir);
-                    let _ = std::fs::create_dir_all(&dir);
-                    *path = dir.join(name);
-                }
-                true
             })
             .with_download_completed_handler({
                 let shared = shared.clone();
                 move |_url, path, success| {
+                    let mut model = lock(&shared);
                     if success {
                         if let Some(path) = path {
                             let shown = path.display().to_string();
-                            let mut model = lock(&shared);
+                            let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
                             model.downloads.push(shown.clone());
                             model.prefs.note_download(&_url, &shown, "done");
+                            model.prefs.note_download_progress(&_url, size, Some(size));
                             mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
+                            model.generation += 1;
                         }
+                    } else {
+                        // A failed download used to leave no trace.
+                        model.prefs.note_download(&_url, "", "error");
+                        mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
+                        model.generation += 1;
                     }
                 }
             });
@@ -1356,6 +1386,53 @@ impl App {
                 model.extensions = false;
                 model.profile = false;
             }
+            Hit::Downloads => {
+                let mut model = self.model();
+                model.downloads_open = !model.downloads_open;
+                model.menu = None;
+                model.tab_search = false;
+                model.extensions = false;
+                model.profile = false;
+                model.page_info = false;
+            }
+            Hit::DownloadOpen(index) => self.run_download_action(index, "open"),
+            Hit::DownloadCancel(index) => self.run_download_action(index, "cancel"),
+            Hit::DownloadRetry(index) => self.run_download_action(index, "retry"),
+            Hit::DownloadRemove(index) => self.run_download_action(index, "remove"),
+            Hit::DownloadsAll => {
+                self.model().downloads_open = false;
+                self.load_in_active("mithu://downloads");
+            }
+            Hit::BookmarkRemove => self.bookmark_remove(),
+            Hit::BookmarkDone => self.bookmark_done(),
+            Hit::ClearRange(index) => {
+                if let Some(clear) = &mut self.model().clear_data {
+                    clear.range = index;
+                }
+            }
+            Hit::ClearToggle(index) => {
+                if let Some(clear) = &mut self.model().clear_data {
+                    clear.toggle(index);
+                }
+            }
+            Hit::ClearCancel => {
+                self.model().clear_data = None;
+            }
+            Hit::ClearConfirm => {
+                let mut model = self.model();
+                if let Some(clear) = model.clear_data.take() {
+                    if mithu_ui::pages::command(&clear.spec(), &mut model.prefs).is_ok() {
+                        mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
+                        mithu_ui::pages::sync_runtime(&model.prefs);
+                        model.bookmarks = model
+                            .prefs
+                            .bookmarks
+                            .iter()
+                            .map(|mark| (mark.title.clone(), mark.url.clone()))
+                            .collect();
+                    }
+                }
+            }
             Hit::FindPrevious => self.find_previous(),
             Hit::FindNext => self.find_next(),
             Hit::FindClose => self.close_find(),
@@ -1393,6 +1470,11 @@ impl App {
                     }
                     _ => 1.0,
                 };
+                // A real change raises the transient zoom bubble; the
+                // loop drops it when the deadline passes.
+                if next != self.model().prefs.zoom {
+                    self.model().zoom_until = Some(Instant::now() + Duration::from_secs(2));
+                }
                 self.model().prefs.zoom = next;
                 if let Some(webview) = self.active_webview() {
                     let _ = webview.zoom(next as f64);
@@ -1412,6 +1494,8 @@ impl App {
                 self.model().omnibox_focused = false;
                 self.model().menu = None;
                 self.model().page_info = false;
+                self.model().downloads_open = false;
+                self.model().bookmark_editor = None;
                 if let Some(webview) = self.active_webview() {
                     let _ = webview.focus();
                 }
@@ -1570,7 +1654,10 @@ impl App {
             MenuId::Extensions | MenuId::ManageExtensions => {
                 self.load_in_active("mithu://extensions")
             }
-            MenuId::DeleteData => self.load_in_active("mithu://settings/privacy"),
+            MenuId::DeleteData => {
+                let mut model = self.model();
+                model.clear_data = Some(chrome::ClearData::new());
+            }
             MenuId::Performance => self.load_in_active("mithu://settings/performance"),
             MenuId::Bookmark => self.toggle_bookmark(),
             MenuId::ShowBookmarksBar => {
@@ -1812,15 +1899,31 @@ impl App {
                 std::path::PathBuf::from(&model.prefs.download_dir)
             }
         };
-        match mithu_ui::pages::save_remote(url, &dir) {
+        {
+            let mut model = self.model();
+            model.prefs.note_download(url, "", "progressing");
+            mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
+        }
+        let progress = std::cell::Cell::new((0u64, None));
+        let fetched = mithu_ui::pages::save_remote_reporting(url, &dir, &mut |received, total| {
+            progress.set((received, total));
+        });
+        match fetched {
             Ok(path) => {
                 let shown = path.display().to_string();
+                let (received, total) = progress.get();
                 let mut model = self.model();
                 model.prefs.note_download(url, &shown, "done");
+                model.prefs.note_download_progress(url, received, total);
                 model.downloads.push(shown);
                 mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
             }
-            Err(error) => eprintln!("mithu-lite: save failed: {error}"),
+            Err(error) => {
+                let mut model = self.model();
+                model.prefs.note_download(url, "", "error");
+                mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
+                eprintln!("mithu-lite: save failed: {error}");
+            }
         }
         self.request_redraw();
     }
@@ -1842,6 +1945,10 @@ impl App {
         }
     }
 
+    /// The star's Chromium flow, mirroring the Servo shell: an
+    /// unbookmarked page is bookmarked and the editor bubble opens on
+    /// it; a bookmarked page opens the editor instead of silently
+    /// unbookmarking; the star closes this page's open editor.
     fn toggle_bookmark(&mut self) {
         let mut model = self.model();
         let Some(url) = model.active().map(|tab| tab.url.clone()) else {
@@ -1850,15 +1957,81 @@ impl App {
         if !url.starts_with("http") {
             return;
         }
-        if let Some(index) = model.bookmarks.iter().position(|mark| mark.1 == url) {
-            model.bookmarks.remove(index);
-        } else {
-            let title = model
-                .active()
-                .map(|tab| tab.title.clone())
-                .filter(|title| !title.is_empty())
-                .unwrap_or_else(|| url.clone());
-            model.bookmarks.push((title, url));
+        if model
+            .bookmark_editor
+            .as_ref()
+            .is_some_and(|editor| editor.url == url)
+        {
+            model.bookmark_editor = None;
+            return;
+        }
+        let title = model
+            .active()
+            .map(|tab| tab.title.clone())
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| url.clone());
+        let existing = model
+            .prefs
+            .bookmarks
+            .iter()
+            .find(|mark| mark.url == url)
+            .map(|mark| (mark.title.clone(), mark.folder.clone()));
+        let fresh = existing.is_none();
+        if fresh {
+            model.bookmarks.push((title.clone(), url.clone()));
+            persist_bookmarks(&mut model);
+        }
+        let (name, folder) = existing.unwrap_or((title, "Bookmarks bar".into()));
+        model.bookmark_editor = Some(chrome::BookmarkEditor::new(&url, &name, &folder, fresh));
+        model.omnibox_focused = false;
+        model.find_focused = false;
+    }
+
+    /// The bookmark editor's Done: store the edited name and close.
+    fn bookmark_done(&mut self) {
+        let mut model = self.model();
+        let Some(editor) = model.bookmark_editor.take() else {
+            return;
+        };
+        if let Some(mark) = model.bookmarks.iter_mut().find(|mark| mark.1 == editor.url) {
+            mark.0 = editor.applied_title();
+        }
+        persist_bookmarks(&mut model);
+    }
+
+    /// The bookmark editor's Remove: delete the bookmark and close.
+    fn bookmark_remove(&mut self) {
+        let mut model = self.model();
+        let Some(editor) = model.bookmark_editor.take() else {
+            return;
+        };
+        model.bookmarks.retain(|mark| mark.1 != editor.url);
+        persist_bookmarks(&mut model);
+    }
+
+    /// Run one downloads-bubble action through the shared command
+    /// layer on the model's prefs, without following the command's
+    /// redirect navigation (the bubble stays on the current page).
+    fn run_download_action(&mut self, index: usize, action: &str) {
+        let mut model = self.model();
+        let Some(item) = model.prefs.downloads.get(index) else {
+            return;
+        };
+        let key = mithu_ui::pages::query_escape(&item.url);
+        let spec =
+            format!("mithu://do?op=download&key={key}&value={action}&back=mithu://downloads");
+        if let Ok(command) = mithu_ui::pages::command(&spec, &mut model.prefs) {
+            mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
+            mithu_ui::pages::sync_runtime(&model.prefs);
+            model.generation += 1;
+            if action == "open" {
+                if let Some(path) = command.open_path.as_deref() {
+                    reveal_path(path, false);
+                }
+                if let Some(path) = command.reveal_path.as_deref() {
+                    reveal_path(path, true);
+                }
+            }
         }
     }
 
@@ -2169,6 +2342,20 @@ impl App {
             tab_search: model.tab_search,
             extensions: model.extensions,
             profile: model.profile,
+            downloads: model
+                .prefs
+                .downloads
+                .iter()
+                .map(chrome::DownloadRow::from)
+                .collect(),
+            downloads_open: model.downloads_open,
+            bookmark_editor: model.bookmark_editor.clone(),
+            zoom_bubble: if model.zoom_until.is_some_and(|until| Instant::now() < until) {
+                Some(model.prefs.zoom)
+            } else {
+                None
+            },
+            clear_data: model.clear_data,
             page_info: model.page_info,
             tab_drag: model.tab_drag,
             find_count: model.find_count,
@@ -2330,6 +2517,17 @@ impl App {
         }
         // With two or more tabs, wake for the 5 s memory-pressure sample.
         let sample = (self.tabs.len() >= 2).then(|| self.memory.0.due_in(Instant::now()));
+        // The zoom bubble's dismissal deadline is a wake too.
+        let zoom_due = self
+            .model()
+            .zoom_until
+            .map(|until| until.saturating_duration_since(Instant::now()));
+        let sample = match (sample, zoom_due) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
         if cfg!(any(
             target_os = "linux",
             target_os = "dragonfly",
@@ -2500,6 +2698,9 @@ impl ApplicationHandler for App {
                         || model.extensions
                         || model.profile
                         || model.page_info
+                        || model.downloads_open
+                        || model.bookmark_editor.is_some()
+                        || model.clear_data.is_some()
                         || model.group_editor;
                     (
                         chrome::hit(&self.paint_state(&model), point.0, point.1),
@@ -2550,12 +2751,19 @@ impl ApplicationHandler for App {
                 let shift = self.modifiers.shift_key();
                 let focused = self.model().omnibox_focused;
                 match event.logical_key {
+                    Key::Named(NamedKey::Enter) if self.model().bookmark_editor.is_some() => {
+                        self.bookmark_done()
+                    }
                     Key::Named(NamedKey::Enter) if focused || self.model().find_focused => {
                         self.submit()
                     }
                     Key::Named(NamedKey::Escape) => {
                         let mut model = self.model();
-                        if model.page_info {
+                        if model.clear_data.is_some() {
+                            model.clear_data = None;
+                        } else if model.bookmark_editor.is_some() {
+                            model.bookmark_editor = None;
+                        } else if model.page_info {
                             model.page_info = false;
                         } else {
                             model.menu = None;
@@ -2566,8 +2774,23 @@ impl ApplicationHandler for App {
                             model.tab_search = false;
                         }
                     }
+                    Key::Named(NamedKey::Backspace) if self.model().bookmark_editor.is_some() => {
+                        if let Some(editor) = &mut self.model().bookmark_editor {
+                            editor.backspace();
+                        }
+                    }
                     Key::Named(NamedKey::Backspace) if focused || self.model().find_focused => {
                         self.backspace()
+                    }
+                    Key::Named(NamedKey::ArrowLeft) if self.model().bookmark_editor.is_some() => {
+                        if let Some(editor) = &mut self.model().bookmark_editor {
+                            editor.move_cursor(-1);
+                        }
+                    }
+                    Key::Named(NamedKey::ArrowRight) if self.model().bookmark_editor.is_some() => {
+                        if let Some(editor) = &mut self.model().bookmark_editor {
+                            editor.move_cursor(1);
+                        }
                     }
                     Key::Named(NamedKey::ArrowLeft) if alt => self.go_back(),
                     Key::Named(NamedKey::ArrowRight) if alt => self.go_forward(),
@@ -2625,7 +2848,10 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::F5) => self.reload_or_stop(),
                     Key::Named(NamedKey::F11) => self.toggle_fullscreen(),
                     Key::Named(NamedKey::Delete) if ctrl && shift => {
-                        self.load_in_active("mithu://settings/privacy")
+                        let mut model = self.model();
+                        model.clear_data = Some(chrome::ClearData::new());
+                        model.menu = None;
+                        model.submenu = None;
                     }
                     Key::Named(NamedKey::Tab) if ctrl && shift => self.shortcut("prev"),
                     Key::Named(NamedKey::Tab) if ctrl => self.shortcut("next"),
@@ -2698,10 +2924,25 @@ impl ApplicationHandler for App {
                         self.model().select_all = true;
                     }
                     Key::Character(text)
+                        if self.model().bookmark_editor.is_some() && !ctrl && !alt =>
+                    {
+                        let mut model = self.model();
+                        if let Some(editor) = &mut model.bookmark_editor {
+                            for ch in text.chars() {
+                                editor.insert(ch);
+                            }
+                        }
+                    }
+                    Key::Character(text)
                         if (focused || self.model().find_focused) && !ctrl && !alt =>
                     {
                         for ch in text.chars() {
                             self.insert_char(ch);
+                        }
+                    }
+                    Key::Named(NamedKey::Space) if self.model().bookmark_editor.is_some() => {
+                        if let Some(editor) = &mut self.model().bookmark_editor {
+                            editor.insert(' ');
                         }
                     }
                     Key::Named(NamedKey::Space) if focused => self.insert_char(' '),
@@ -2720,6 +2961,18 @@ impl ApplicationHandler for App {
         self.poll_shared();
         self.relieve_memory_pressure();
         self.maybe_finish(event_loop);
+        // Drop the zoom bubble once its deadline passes; the bump
+        // makes the dirty check below repaint without it.
+        {
+            let mut model = self.model();
+            if model
+                .zoom_until
+                .is_some_and(|until| Instant::now() >= until)
+            {
+                model.zoom_until = None;
+                model.generation += 1;
+            }
+        }
         // The frame has no time-based animation, so a loading tab does not
         // need a 60 Hz repaint: repaint when a WebKit callback changed the
         // model (load started/finished, title, IPC) and otherwise sleep.
@@ -2958,6 +3211,33 @@ fn on_ipc(shared: &Mutex<Model>, id: u64, body: &str) {
 
 /// Lock the model from a WebKit callback. Every callback locks to change
 /// something, so this also marks the frame dirty.
+/// Write the bookmark mirror back to prefs and save. The mirror
+/// predates folders: an entry already stored keeps its folder, a new
+/// one lands on the bar. (Star toggles used to mutate only the mirror,
+/// so they vanished at the next prefs sync.)
+fn persist_bookmarks(model: &mut Model) {
+    let stored: std::collections::HashMap<&str, &str> = model
+        .prefs
+        .bookmarks
+        .iter()
+        .map(|mark| (mark.url.as_str(), mark.folder.as_str()))
+        .collect();
+    model.prefs.bookmarks = model
+        .bookmarks
+        .iter()
+        .map(|(title, url)| mithu_ui::pages::Bookmark {
+            title: title.clone(),
+            url: url.clone(),
+            folder: stored
+                .get(url.as_str())
+                .map(|folder| folder.to_string())
+                .unwrap_or_else(|| "Bookmarks bar".into()),
+        })
+        .collect();
+    mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
+    mithu_ui::pages::sync_runtime(&model.prefs);
+}
+
 fn lock(shared: &Mutex<Model>) -> std::sync::MutexGuard<'_, Model> {
     let mut model = shared.lock().unwrap_or_else(|poison| poison.into_inner());
     model.generation = model.generation.wrapping_add(1);

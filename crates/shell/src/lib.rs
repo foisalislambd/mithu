@@ -276,6 +276,8 @@ enum Field {
     None,
     WindowName,
     GroupName,
+    /// The bookmark editor bubble's name field.
+    BookmarkName,
 }
 
 struct Bookmark {
@@ -527,6 +529,10 @@ impl Browser {
             extensions_open: false,
             profile_open: false,
             page_info_open: false,
+            downloads_open: false,
+            bookmark_editor: None,
+            clear_data: None,
+            zoom_until: None,
             tab_drag: None,
             find_count: (0, 0),
             pending_url: None,
@@ -847,20 +853,157 @@ impl Browser {
         self.set_zoom(1.0);
     }
 
+    /// The star's Chromium flow: an unbookmarked page is bookmarked
+    /// and the editor bubble opens on it; a bookmarked page opens the
+    /// editor instead of silently unbookmarking. Pressing the star
+    /// while this page's editor is open closes it.
     pub fn toggle_bookmark(&mut self) {
         let url = self.location();
         if url.is_empty() {
             return;
         }
-        if let Some(index) = self.bookmarks.iter().position(|mark| mark.url == url) {
-            self.bookmarks.remove(index);
-        } else {
+        if self
+            .bookmark_editor
+            .as_ref()
+            .is_some_and(|editor| editor.url == url)
+        {
+            self.bookmark_editor = None;
+            self.field = Field::None;
+            self.bump();
+            return;
+        }
+        let existing = self
+            .prefs
+            .bookmarks
+            .iter()
+            .find(|mark| mark.url == url)
+            .map(|mark| (mark.title.clone(), mark.folder.clone()));
+        let fresh = existing.is_none();
+        if fresh {
             self.bookmarks.push(Bookmark {
                 title: self.title(),
-                url,
+                url: url.clone(),
             });
+            self.persist_bookmarks();
         }
-        self.bookmarks_open = true;
+        let (title, folder) = existing.unwrap_or_else(|| (self.title(), "Bookmarks bar".into()));
+        self.bookmark_editor = Some(chrome::BookmarkEditor::new(&url, &title, &folder, fresh));
+        self.field = Field::BookmarkName;
+        self.omnibox_focused = false;
+        self.find_focused = false;
+        self.bump();
+    }
+
+    /// Write the bookmark mirror back to prefs and save. The mirror
+    /// predates folders: an entry already stored keeps its folder, a
+    /// new one lands on the bar. (Star toggles used to mutate only the
+    /// mirror, so they vanished at the next `apply_prefs`.)
+    fn persist_bookmarks(&mut self) {
+        let stored: std::collections::HashMap<&str, &str> = self
+            .prefs
+            .bookmarks
+            .iter()
+            .map(|mark| (mark.url.as_str(), mark.folder.as_str()))
+            .collect();
+        self.prefs.bookmarks = self
+            .bookmarks
+            .iter()
+            .map(|mark| mithu_ui::pages::Bookmark {
+                title: mark.title.clone(),
+                url: mark.url.clone(),
+                folder: stored
+                    .get(mark.url.as_str())
+                    .map(|folder| folder.to_string())
+                    .unwrap_or_else(|| "Bookmarks bar".into()),
+            })
+            .collect();
+        mithu_ui::pages::save(&mithu_ui::pages::path(), &self.prefs);
+    }
+
+    /// The editor's Done: store the edited name and close.
+    fn bookmark_done(&mut self) {
+        let Some(editor) = self.bookmark_editor.take() else {
+            return;
+        };
+        if self.field == Field::BookmarkName {
+            self.field = Field::None;
+        }
+        if let Some(mark) = self
+            .bookmarks
+            .iter_mut()
+            .find(|mark| mark.url == editor.url)
+        {
+            mark.title = editor.applied_title();
+        }
+        self.persist_bookmarks();
+        self.bump();
+    }
+
+    /// The editor's Remove: delete the bookmark and close.
+    fn bookmark_remove(&mut self) {
+        let Some(editor) = self.bookmark_editor.take() else {
+            return;
+        };
+        if self.field == Field::BookmarkName {
+            self.field = Field::None;
+        }
+        self.bookmarks.retain(|mark| mark.url != editor.url);
+        self.persist_bookmarks();
+        self.bump();
+    }
+
+    pub fn bookmark_editor_open(&self) -> bool {
+        self.bookmark_editor.is_some()
+    }
+
+    pub fn close_bookmark_editor(&mut self) {
+        if self.bookmark_editor.take().is_some() {
+            if self.field == Field::BookmarkName {
+                self.field = Field::None;
+            }
+            self.bump();
+        }
+    }
+
+    /// Open the Delete-browsing-data dialog (the app menu and
+    /// Ctrl+Shift+Delete land here; the settings page stays as the
+    /// fallback surface).
+    pub fn open_clear_data(&mut self) {
+        self.clear_data = Some(chrome::ClearData::new());
+        self.menu = None;
+        self.submenu = None;
+        self.bump();
+    }
+
+    pub fn clear_data_open(&self) -> bool {
+        self.clear_data.is_some()
+    }
+
+    pub fn cancel_clear_data(&mut self) {
+        if self.clear_data.take().is_some() {
+            self.bump();
+        }
+    }
+
+    /// Run one downloads-bubble action through the shared command
+    /// layer, without navigating: the command returns the downloads
+    /// page as its redirect, which the bubble must not follow.
+    fn download_action(&mut self, index: usize, action: &str) {
+        let Some(item) = self.prefs.downloads.get(index) else {
+            return;
+        };
+        let key = mithu_ui::pages::query_escape(&item.url);
+        let spec =
+            format!("mithu://do?op=download&key={key}&value={action}&back=mithu://downloads");
+        if let Ok(redirect) = mithu_ui::pages::command(&spec, &mut self.prefs) {
+            mithu_ui::pages::save(&mithu_ui::pages::path(), &self.prefs);
+            self.apply_prefs();
+            if action == "open" {
+                if let Some(target) = redirect.open_path.or(redirect.reveal_path) {
+                    let _ = open::that(target);
+                }
+            }
+        }
         self.bump();
     }
 
@@ -1044,6 +1187,13 @@ impl Browser {
     }
 
     pub fn submit_field(&mut self) {
+        // Enter in the bookmark editor is its Done button.
+        if self.field == Field::BookmarkName {
+            self.field = Field::None;
+            self.bookmark_done();
+            self.bump();
+            return;
+        }
         self.field = Field::None;
         self.status = if self.window_name.is_empty() {
             "Window name cleared.".into()
@@ -1061,6 +1211,11 @@ impl Browser {
             Field::GroupName => {
                 if let Some(group) = self.active_group_mut() {
                     group.name.pop();
+                }
+            }
+            Field::BookmarkName => {
+                if let Some(editor) = &mut self.bookmark_editor {
+                    editor.backspace();
                 }
             }
             Field::None => {}
@@ -1082,9 +1237,25 @@ impl Browser {
                     group.name.push(ch);
                 }
             }
+            Field::BookmarkName => {
+                if let Some(editor) = &mut self.bookmark_editor {
+                    editor.insert(ch);
+                }
+            }
             Field::None => {}
         }
         self.bump();
+    }
+
+    /// Move the caret in the focused field. Only the bookmark
+    /// editor's name field has a caret; the name fields ignore it.
+    pub fn field_cursor(&mut self, delta: i32) {
+        if self.field == Field::BookmarkName {
+            if let Some(editor) = &mut self.bookmark_editor {
+                editor.move_cursor(delta);
+                self.bump();
+            }
+        }
     }
 
     pub fn menu_open(&self) -> bool {
@@ -1249,6 +1420,47 @@ impl Browser {
                 self.profile_open = false;
                 self.bump();
             }
+            Click::Downloads => {
+                self.downloads_open = !self.downloads_open;
+                self.menu = None;
+                self.tab_search = false;
+                self.extensions_open = false;
+                self.profile_open = false;
+                self.page_info_open = false;
+                self.bump();
+            }
+            Click::Download(index, action) => self.download_action(index, action),
+            Click::DownloadsAll => {
+                self.downloads_open = false;
+                self.navigate("mithu://downloads");
+            }
+            Click::BookmarkRemove => self.bookmark_remove(),
+            Click::BookmarkDone => {
+                self.field = Field::None;
+                self.bookmark_done();
+            }
+            Click::ClearRange(index) => {
+                if let Some(clear) = &mut self.clear_data {
+                    clear.range = index;
+                }
+                self.bump();
+            }
+            Click::ClearToggle(index) => {
+                if let Some(clear) = &mut self.clear_data {
+                    clear.toggle(index);
+                }
+                self.bump();
+            }
+            Click::ClearCancel => self.cancel_clear_data(),
+            Click::ClearConfirm => {
+                if let Some(clear) = self.clear_data.take() {
+                    if mithu_ui::pages::command(&clear.spec(), &mut self.prefs).is_ok() {
+                        mithu_ui::pages::save(&mithu_ui::pages::path(), &self.prefs);
+                        self.apply_prefs();
+                    }
+                }
+                self.bump();
+            }
             Click::FindPrevious => self.find_previous(),
             Click::FindNext => self.find_next(),
             Click::FindClose => self.close_find(),
@@ -1318,6 +1530,8 @@ impl Browser {
             Click::Content => {
                 self.menu = None;
                 self.page_info_open = false;
+                self.downloads_open = false;
+                self.close_bookmark_editor();
                 self.omnibox_focused = false;
                 self.find_focused = false;
                 if self.overlay.is_some() {
@@ -1342,6 +1556,8 @@ impl Browser {
                 self.extensions_open = false;
                 self.profile_open = false;
                 self.page_info_open = false;
+                self.downloads_open = false;
+                self.close_bookmark_editor();
                 self.bump();
             }
         }
@@ -1693,6 +1909,11 @@ impl Browser {
             let _ = tab.context.make_current();
         }
         self.servo.spin_event_loop();
+        if self.zoom_until.is_some_and(|until| Instant::now() >= until) {
+            // The zoom bubble's deadline passed: drop it and repaint.
+            self.zoom_until = None;
+            self.bump();
+        }
         self.adopt_pending();
         self.drain_downloads();
         self.drain_permissions();
@@ -1874,6 +2095,9 @@ impl Browser {
         }
         if let Some(due) = self.paint_due() {
             limit = limit.min(due);
+        }
+        if let Some(until) = self.zoom_until {
+            limit = limit.min(until.saturating_duration_since(Instant::now()));
         }
         limit.max(Duration::from_millis(1))
     }
@@ -2121,6 +2345,10 @@ impl Browser {
         let tab = &mut self.tabs[self.active];
         tab.zoom = zoom;
         tab.webview.set_page_zoom(zoom);
+        // The transient zoom bubble rides the same wake machinery as
+        // the scroll/paint deadlines: `next_wake` honours the deadline
+        // and `spin` drops the bubble when it passes.
+        self.zoom_until = Some(Instant::now() + Duration::from_secs(2));
         self.bump();
     }
 
@@ -2222,7 +2450,7 @@ impl Browser {
                 self.navigate("mithu://settings/autofill");
             }
             MenuId::Extensions | MenuId::ManageExtensions => self.navigate("mithu://extensions"),
-            MenuId::DeleteData => self.navigate("mithu://settings/privacy"),
+            MenuId::DeleteData => self.open_clear_data(),
             MenuId::Performance => self.navigate("mithu://settings/performance"),
             MenuId::ZoomIn => self.zoom_in(),
             MenuId::ZoomOut => self.zoom_out(),
@@ -2293,15 +2521,31 @@ impl Browser {
         } else {
             std::path::PathBuf::from(&self.prefs.download_dir)
         };
-        match mithu_ui::pages::save_remote(&url, &dir) {
+        // The fetch blocks, so the record is written as progressing
+        // first and completed when it returns; the byte counts the
+        // fetch reports are kept in a local meanwhile (the downloads
+        // bubble shows them from the next repaint on).
+        self.prefs.note_download(&url, "", "progressing");
+        mithu_ui::pages::save(&mithu_ui::pages::path(), &self.prefs);
+        let progress = std::cell::Cell::new((0u64, None));
+        let fetched = mithu_ui::pages::save_remote_reporting(&url, &dir, &mut |received, total| {
+            progress.set((received, total));
+        });
+        match fetched {
             Ok(path) => {
                 let shown = path.display().to_string();
+                let (received, total) = progress.get();
                 self.prefs.note_download(&url, &shown, "done");
+                self.prefs.note_download_progress(&url, received, total);
                 mithu_ui::pages::save(&mithu_ui::pages::path(), &self.prefs);
                 self.downloads.push(shown.clone());
                 self.status = format!("Saved {shown}");
             }
-            Err(error) => self.status = error,
+            Err(error) => {
+                self.prefs.note_download(&url, "", "error");
+                mithu_ui::pages::save(&mithu_ui::pages::path(), &self.prefs);
+                self.status = error;
+            }
         }
         self.bump();
     }
@@ -2443,15 +2687,27 @@ impl Browser {
         } else {
             std::path::PathBuf::from(&self.prefs.download_dir)
         };
-        match mithu_ui::pages::save_remote(url, &dir) {
+        self.prefs.note_download(url, "", "progressing");
+        mithu_ui::pages::save(&mithu_ui::pages::path(), &self.prefs);
+        let progress = std::cell::Cell::new((0u64, None));
+        let fetched = mithu_ui::pages::save_remote_reporting(url, &dir, &mut |received, total| {
+            progress.set((received, total));
+        });
+        match fetched {
             Ok(path) => {
                 let shown = path.display().to_string();
+                let (received, total) = progress.get();
                 self.prefs.note_download(url, &shown, "done");
+                self.prefs.note_download_progress(url, received, total);
                 mithu_ui::pages::save(&mithu_ui::pages::path(), &self.prefs);
                 self.downloads.push(shown.clone());
                 self.status = format!("Saved {shown}");
             }
-            Err(error) => self.status = error,
+            Err(error) => {
+                self.prefs.note_download(url, "", "error");
+                mithu_ui::pages::save(&mithu_ui::pages::path(), &self.prefs);
+                self.status = error;
+            }
         }
         self.bump();
     }
@@ -2929,6 +3185,20 @@ impl Browser {
             tab_search: self.tab_search,
             extensions: self.extensions_open,
             profile: self.profile_open,
+            downloads: self
+                .prefs
+                .downloads
+                .iter()
+                .map(chrome::DownloadRow::from)
+                .collect(),
+            downloads_open: self.downloads_open,
+            bookmark_editor: self.bookmark_editor.clone(),
+            zoom_bubble: if self.zoom_until.is_some_and(|until| Instant::now() < until) {
+                self.tabs.get(self.active).map(|tab| tab.zoom)
+            } else {
+                None
+            },
+            clear_data: self.clear_data,
             page_info: self.page_info_open,
             tab_drag: self.tab_drag,
             find_count: self.find_count,
@@ -2994,6 +3264,18 @@ impl Browser {
             chrome::Hit::Omnibox => Click::Omnibox,
             chrome::Hit::PageInfo => Click::PageInfo,
             chrome::Hit::Star => Click::Star,
+            chrome::Hit::Downloads => Click::Downloads,
+            chrome::Hit::DownloadOpen(index) => Click::Download(index, "open"),
+            chrome::Hit::DownloadCancel(index) => Click::Download(index, "cancel"),
+            chrome::Hit::DownloadRetry(index) => Click::Download(index, "retry"),
+            chrome::Hit::DownloadRemove(index) => Click::Download(index, "remove"),
+            chrome::Hit::DownloadsAll => Click::DownloadsAll,
+            chrome::Hit::BookmarkRemove => Click::BookmarkRemove,
+            chrome::Hit::BookmarkDone => Click::BookmarkDone,
+            chrome::Hit::ClearRange(index) => Click::ClearRange(index),
+            chrome::Hit::ClearToggle(index) => Click::ClearToggle(index),
+            chrome::Hit::ClearCancel => Click::ClearCancel,
+            chrome::Hit::ClearConfirm => Click::ClearConfirm,
             chrome::Hit::Extensions => Click::Extensions,
             chrome::Hit::Profile => Click::Profile,
             chrome::Hit::Menu => Click::MenuButton,
@@ -3051,6 +3333,15 @@ enum Click {
     Profile,
     Suggestion(usize),
     Panel,
+    Downloads,
+    Download(usize, &'static str),
+    DownloadsAll,
+    BookmarkRemove,
+    BookmarkDone,
+    ClearRange(usize),
+    ClearToggle(usize),
+    ClearCancel,
+    ClearConfirm,
     MenuButton,
     Bookmark(usize),
     MenuItem(mithu_ui::menus::MenuId),

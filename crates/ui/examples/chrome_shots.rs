@@ -29,6 +29,14 @@ struct Scene {
     rich: bool,
     /// Focused omnibox showing an inline autocomplete suffix.
     autocomplete: bool,
+    /// Downloads bubble open over a mix of download states.
+    downloads: bool,
+    /// Bookmark editor bubble open on a freshly added bookmark.
+    bookmark_edit: bool,
+    /// Transient zoom bubble showing 125%.
+    zoom: bool,
+    /// Delete-browsing-data dialog open.
+    clear: bool,
 }
 
 /// The host matches for the typed text "git" in the dropdown scenes:
@@ -68,6 +76,10 @@ fn main() {
         page_info: false,
         rich: false,
         autocomplete: false,
+        downloads: false,
+        bookmark_edit: false,
+        zoom: false,
+        clear: false,
     };
     let scenes = [
         Scene { ..base },
@@ -90,6 +102,10 @@ fn main() {
         Scene { name: "light-page-info-http", omnibox: "http://neverssl.com/", secure: Secure::Http, page_info: true, ..base },
         Scene { name: "light-suggestions", focused: true, omnibox: "git", rich: true, ..base },
         Scene { name: "light-autocomplete", focused: true, omnibox: "git", autocomplete: true, ..base },
+        Scene { name: "light-downloads", downloads: true, ..base },
+        Scene { name: "light-bookmark-editor", bookmark_edit: true, ..base },
+        Scene { name: "light-zoom-bubble", zoom: true, ..base },
+        Scene { name: "light-clear-data", clear: true, ..base },
     ];
     for scene in scenes {
         let s = scene.scale;
@@ -139,7 +155,7 @@ fn main() {
             omnibox_focused: scene.focused,
             cursor: scene.omnibox.chars().count(),
             secure: scene.secure,
-            bookmarked: false,
+            bookmarked: scene.bookmark_edit,
             bookmarks: vec![
                 ("Mithu".into(), "https://github.com/foisalislambd/mithu".into()),
                 ("Rust docs".into(), "https://doc.rust-lang.org".into()),
@@ -161,6 +177,46 @@ fn main() {
             tab_search: false,
             extensions: false,
             profile: false,
+            downloads: if scene.downloads {
+                vec![
+                    chrome::DownloadRow {
+                        name: "photo.png".into(),
+                        url: "https://example.com/photo.png".into(),
+                        state: "done".into(),
+                        received: 842_000,
+                        total: Some(842_000),
+                    },
+                    chrome::DownloadRow {
+                        name: "notes.pdf".into(),
+                        url: "https://example.com/notes.pdf".into(),
+                        state: "progressing".into(),
+                        received: 120_000,
+                        total: None,
+                    },
+                    chrome::DownloadRow {
+                        name: "mithu-0.3.0.tar.gz".into(),
+                        url: "https://example.com/mithu-0.3.0.tar.gz".into(),
+                        state: "progressing".into(),
+                        received: 3_400_000,
+                        total: Some(8_200_000),
+                    },
+                ]
+            } else {
+                Vec::new()
+            },
+            downloads_open: scene.downloads,
+            bookmark_editor: if scene.bookmark_edit {
+                Some(chrome::BookmarkEditor::new(
+                    "https://en.wikipedia.org/wiki/Main_Page",
+                    "Wikipedia, the free encyclopedia",
+                    "Bookmarks bar",
+                    true,
+                ))
+            } else {
+                None
+            },
+            zoom_bubble: if scene.zoom { Some(1.25) } else { None },
+            clear_data: if scene.clear { Some(chrome::ClearData::new()) } else { None },
             page_info: scene.page_info,
             tab_drag: None,
             suggestions,
@@ -180,12 +236,14 @@ fn main() {
         let dropdown = scene.rich || scene.autocomplete;
         let (pw, ph) = (
             w as u32,
-            if full {
+            if full || scene.clear {
                 800.0 * s
             } else if scene.menu {
                 720.0 * s
-            } else if dropdown {
+            } else if dropdown || scene.downloads {
                 420.0 * s
+            } else if scene.bookmark_edit || scene.zoom {
+                340.0 * s
             } else {
                 h
             } as u32,

@@ -114,6 +114,32 @@ pub struct Download {
     pub url: String,
     pub path: String,
     pub state: String,
+    /// Bytes on disk so far. Zero until the host reports progress.
+    pub received: u64,
+    /// Total size when the source named one (Content-Length, or the
+    /// finished file's size). `None` while the total is unknown, which
+    /// the frame paints as an indeterminate progress bar.
+    pub total: Option<u64>,
+}
+
+/// Human size for a byte count: "512 B", "12 KB", "3.4 MB". Uses the
+/// 1024-based steps the frame and the downloads page both show.
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if value >= 100.0 {
+        format!("{value:.0} {}", UNITS[unit])
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -200,7 +226,9 @@ impl Prefs {
 
     pub fn note_download(&mut self, url: &str, path: &str, state: &str) {
         if let Some(item) = self.downloads.iter_mut().find(|item| item.url == url && item.state != "done") {
-            item.path = path.to_string();
+            if !path.is_empty() {
+                item.path = path.to_string();
+            }
             item.state = state.to_string();
             return;
         }
@@ -208,7 +236,21 @@ impl Prefs {
             url: url.to_string(),
             path: path.to_string(),
             state: state.to_string(),
+            received: 0,
+            total: None,
         });
+    }
+
+    /// Record byte counts for the in-progress download of `url` (the
+    /// entry `note_download` created). A finished download reports its
+    /// final size as both received and total.
+    pub fn note_download_progress(&mut self, url: &str, received: u64, total: Option<u64>) {
+        if let Some(item) = self.downloads.iter_mut().rev().find(|item| item.url == url) {
+            item.received = received;
+            if total.is_some() {
+                item.total = total;
+            }
+        }
     }
 }
 
@@ -416,6 +458,19 @@ pub fn engine_label(prefs: &Prefs) -> String {
 
 /// Save a remote page into `dir`. The name comes from the URL path.
 pub fn save_remote(url: &str, dir: &Path) -> Result<PathBuf, String> {
+    save_remote_reporting(url, dir, &mut |_, _| {})
+}
+
+/// [`save_remote`] with progress: `report` is called as chunks arrive
+/// with the bytes received so far and the total from the response's
+/// Content-Length header (`None` when the server did not send one).
+/// The fetch is still whole-file and synchronous — the callback lets
+/// the caller keep an accurate record, not repaint mid-fetch.
+pub fn save_remote_reporting(
+    url: &str,
+    dir: &Path,
+    report: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<PathBuf, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("This page cannot be saved.".into());
     }
@@ -423,12 +478,20 @@ pub fn save_remote(url: &str, dir: &Path) -> Result<PathBuf, String> {
         .timeout(std::time::Duration::from_secs(20))
         .call()
         .map_err(|error| error.to_string())?;
+    let total = response
+        .header("Content-Length")
+        .and_then(|value| value.parse::<u64>().ok());
+    let mut reader = response.into_reader().take(20 * 1024 * 1024);
     let mut bytes = Vec::new();
-    response
-        .into_reader()
-        .take(20 * 1024 * 1024)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        let read = reader.read(&mut chunk).map_err(|error| error.to_string())?;
+        if read == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+        report(bytes.len() as u64, total);
+    }
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let path = unique_file(dir, &download_name(url));
     std::fs::write(&path, &bytes).map_err(|error| error.to_string())?;
@@ -510,7 +573,10 @@ pub fn command(spec: &str, prefs: &mut Prefs) -> Option<Command> {
             });
         }
         "download" => {
-            if let Some(item) = prefs.downloads.iter_mut().find(|item| item.url == key || item.path == key) {
+            if value == "remove" {
+                // Drop the record only; the file stays on disk.
+                prefs.downloads.retain(|item| item.url != key && item.path != key);
+            } else if let Some(item) = prefs.downloads.iter_mut().find(|item| item.url == key || item.path == key) {
                 match value.as_str() {
                     "open" => open_path = Some(item.path.clone()),
                     "reveal" => reveal_path = Some(item.path.clone()),
@@ -519,6 +585,37 @@ pub fn command(spec: &str, prefs: &mut Prefs) -> Option<Command> {
                     "done" => item.state = "done".into(),
                     _ => {}
                 }
+            }
+        }
+        "clear-data" => {
+            // The frame's Delete-browsing-data dialog. `range` bounds the
+            // history by the visits' own timestamps (hour, day, week,
+            // month, all); the download list and the site settings have
+            // no per-item timestamps, so they clear in full. Cookies are
+            // not listed: this build keeps no cookie store to clear.
+            let span = match field(&extra, "range").as_str() {
+                "hour" => 3_600,
+                "day" => 86_400,
+                "week" => 7 * 86_400,
+                "month" => 28 * 86_400,
+                _ => 0,
+            };
+            let types = field(&extra, "types");
+            let wants = |name: &str| types.split(',').any(|part| part == name);
+            if wants("history") {
+                if span == 0 {
+                    prefs.history.clear();
+                } else {
+                    let cutoff = now_secs().saturating_sub(span);
+                    prefs.history.retain(|visit| visit.at < cutoff);
+                }
+            }
+            if wants("downloads") {
+                prefs.downloads.clear();
+            }
+            if wants("site") {
+                prefs.site.clear();
+                prefs.exceptions.clear();
             }
         }
         "bookmark" => {
@@ -1777,12 +1874,18 @@ fn downloads_body(spec: &str, prefs: &Prefs) -> String {
         if !q.is_empty() && !name.to_ascii_lowercase().contains(&q) && !item.url.to_ascii_lowercase().contains(&q) {
             continue;
         }
+        let size = match item.total {
+            Some(total) => format!(" · {}", format_bytes(total)),
+            None if item.received > 0 => format!(" · {}", format_bytes(item.received)),
+            None => String::new(),
+        };
         rows.push_str(&format!(
-            "<div class=\"dl\">{ico}<div class=\"grow\"><a href=\"{}\">{}</a><small style=\"display:block;color:var(--muted)\">{}</small></div>
+            "<div class=\"dl\">{ico}<div class=\"grow\"><a href=\"{}\">{}</a><small style=\"display:block;color:var(--muted)\">{}{}</small></div>
 <button class=\"btn quiet\" onclick=\"go('download', {{key:'{}', value:'reveal'}}, 'mithu://downloads')\">Show in folder</button></div>",
             esc(&item.url),
             esc(name),
             esc(&item.state),
+            esc(&size),
             js(&item.path),
             ico = nav_svg(crate::icons::Kind::Download.svg()),
         ));
@@ -2129,6 +2232,13 @@ fn js(text: &str) -> String {
     text.replace('\\', "\\\\").replace('\'', "\\'")
 }
 
+/// Percent-encode a value for a `mithu://do` query string; the decoder
+/// in [`command`] reverses it. Hosts use this when they build a command
+/// spec from a URL or path that may itself contain `&` or `=`.
+pub fn query_escape(text: &str) -> String {
+    percent(text)
+}
+
 fn percent(text: &str) -> String {
     let mut out = String::new();
     for byte in text.bytes() {
@@ -2213,7 +2323,15 @@ fn format_prefs(prefs: &Prefs) -> String {
         out.push_str(&format!("history\t{}\t{}\t{}\n", visit.at, visit.title, visit.url));
     }
     for item in &prefs.downloads {
-        out.push_str(&format!("download\t{}\t{}\t{}\n", item.state, item.url, item.path));
+        let total = item.total.map(|total| total.to_string()).unwrap_or_default();
+        out.push_str(&format!(
+            "download\t{}\t{}\t{}\t{}\t{}\n",
+            item.state,
+            item.url,
+            item.path,
+            item.received,
+            total
+        ));
     }
     for (id, choice) in &prefs.site {
         out.push_str(&format!("site\t{id}\t{choice}\n"));
@@ -2281,11 +2399,15 @@ fn parse_prefs(text: &str) -> Prefs {
             continue;
         }
         if let Some(rest) = line.strip_prefix("download\t") {
-            let mut parts = rest.splitn(3, '\t');
+            // Lines written before byte counts existed end after the
+            // path; the counts then default to unknown.
+            let mut parts = rest.splitn(5, '\t');
             let state = parts.next().unwrap_or("done").to_string();
             let url = parts.next().unwrap_or("").to_string();
             let path = parts.next().unwrap_or("").to_string();
-            prefs.downloads.push(Download { url, path, state });
+            let received = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+            let total = parts.next().and_then(|part| part.parse().ok());
+            prefs.downloads.push(Download { url, path, state, received, total });
             continue;
         }
         if let Some(rest) = line.strip_prefix("exception\t") {
@@ -2344,6 +2466,54 @@ fn parse_prefs(text: &str) -> Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_counts_round_trip_and_old_lines_still_parse() {
+        let mut prefs = Prefs::default();
+        prefs.note_download("https://example.com/a.zip", "", "progressing");
+        prefs.note_download_progress("https://example.com/a.zip", 512, Some(2048));
+        prefs.note_download("https://example.com/a.zip", "/tmp/a.zip", "done");
+        let loaded = parse_prefs(&format_prefs(&prefs));
+        assert_eq!(loaded.downloads.len(), 1);
+        assert_eq!(loaded.downloads[0].received, 512);
+        assert_eq!(loaded.downloads[0].total, Some(2048));
+        // A line written before byte counts existed has no count fields.
+        let old = parse_prefs("download\tdone\thttps://example.com/b\t/tmp/b\n");
+        assert_eq!(old.downloads.len(), 1);
+        assert_eq!(old.downloads[0].received, 0);
+        assert_eq!(old.downloads[0].total, None);
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(2048), "2.0 KB");
+        assert_eq!(format_bytes(3 * 1024 * 1024), "3.0 MB");
+    }
+
+    #[test]
+    fn download_remove_and_clear_data_commands() {
+        let mut prefs = Prefs::default();
+        prefs.note_download("https://example.com/a.zip", "/tmp/a.zip", "done");
+        prefs.note_download("https://example.com/b.zip", "/tmp/b.zip", "done");
+        let key = query_escape("https://example.com/a.zip");
+        command(&format!("mithu://do?op=download&key={key}&value=remove&back=mithu://downloads"), &mut prefs).unwrap();
+        assert_eq!(prefs.downloads.len(), 1);
+        assert_eq!(prefs.downloads[0].url, "https://example.com/b.zip");
+
+        let now = now_secs();
+        prefs.history.push(Visit { title: "Old".into(), url: "https://old.test".into(), at: now - 7_200 });
+        prefs.history.push(Visit { title: "New".into(), url: "https://new.test".into(), at: now });
+        prefs.site.push(("camera".into(), "block".into()));
+        prefs.exceptions.push(Exception { origin: "example.com".into(), feature: "camera".into(), choice: "allow".into() });
+        command("mithu://do?op=clear-data&range=hour&types=history,site&back=mithu://settings/privacy", &mut prefs).unwrap();
+        // The hour range drops the fresh visit and keeps the older one;
+        // downloads were not among the types and stay.
+        assert_eq!(prefs.history.len(), 1);
+        assert_eq!(prefs.history[0].url, "https://old.test");
+        assert!(prefs.site.is_empty());
+        assert!(prefs.exceptions.is_empty());
+        assert_eq!(prefs.downloads.len(), 1);
+        command("mithu://do?op=clear-data&range=all&types=history,downloads&back=mithu://settings/privacy", &mut prefs).unwrap();
+        assert!(prefs.history.is_empty());
+        assert!(prefs.downloads.is_empty());
+    }
 
     #[test]
     fn pages_round_trip_and_skip_other_brands() {
@@ -2452,6 +2622,8 @@ mod tests {
             url: "https://example.com/file.txt".into(),
             path: "/tmp/file.txt".into(),
             state: "done".into(),
+            received: 2048,
+            total: Some(2048),
         });
         set_tasks(vec![("Notes".into(), "https://example.com".into(), 1)]);
         for (theme, suffix) in [("light", "light"), ("dark", "dark")] {
