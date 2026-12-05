@@ -277,6 +277,20 @@ pub struct State<'a> {
     pub tab_search: bool,
     pub extensions: bool,
     pub profile: bool,
+    /// Downloads in record order (oldest first), as stored. The toolbar
+    /// downloads button shows when this is non-empty; the bubble lists
+    /// the newest few.
+    pub downloads: Vec<DownloadRow>,
+    /// The downloads bubble is showing.
+    pub downloads_open: bool,
+    /// The bookmark editor bubble is open on this page.
+    pub bookmark_editor: Option<BookmarkEditor>,
+    /// The transient zoom bubble is showing, with this zoom factor
+    /// (1.0 = 100%). The host owns the dismissal deadline and simply
+    /// stops setting this when it passes.
+    pub zoom_bubble: Option<f32>,
+    /// The Delete-browsing-data dialog is open, with its selections.
+    pub clear_data: Option<ClearData>,
     /// Page-info popup (opened from the omnibox security chip) is showing.
     pub page_info: bool,
     /// In-progress tab drag, mirrored from the host so the strip can paint
@@ -493,6 +507,271 @@ pub fn submit_text(
         _ => typed.to_string(),
     }
 }
+/// One download as the frame paints it: a snapshot of the stored
+/// record (`crate::pages::Download`) with the display name resolved.
+/// `state` is the record's own word: "progressing", "done", "canceled",
+/// or "error".
+#[derive(Clone, PartialEq, Debug)]
+pub struct DownloadRow {
+    pub name: String,
+    pub url: String,
+    pub state: String,
+    pub received: u64,
+    pub total: Option<u64>,
+}
+
+impl From<&crate::pages::Download> for DownloadRow {
+    fn from(item: &crate::pages::Download) -> Self {
+        let name = std::path::Path::new(&item.path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                // No file yet (or no name in the path): the URL's leaf.
+                let leaf = item.url.rsplit('/').next().unwrap_or(&item.url);
+                if leaf.is_empty() { item.url.clone() } else { leaf.to_string() }
+            });
+        Self {
+            name,
+            url: item.url.clone(),
+            state: item.state.clone(),
+            received: item.received,
+            total: item.total,
+        }
+    }
+}
+
+impl DownloadRow {
+    pub fn progressing(&self) -> bool {
+        self.state == "progressing"
+    }
+
+    /// Fill fraction for the progress bar: `Some` when the total is
+    /// known, `None` for the indeterminate bar (total unknown).
+    pub fn progress(&self) -> Option<f32> {
+        match self.total {
+            Some(total) if total > 0 => {
+                Some((self.received as f32 / total as f32).clamp(0.0, 1.0))
+            }
+            _ => None,
+        }
+    }
+
+    /// The line under the file name: byte counts while downloading,
+    /// the size when done, the state word otherwise.
+    pub fn status_text(&self) -> String {
+        match self.state.as_str() {
+            "progressing" => match self.total {
+                Some(total) => format!(
+                    "{} of {}",
+                    crate::pages::format_bytes(self.received),
+                    crate::pages::format_bytes(total)
+                ),
+                None if self.received > 0 => {
+                    format!("{} downloaded", crate::pages::format_bytes(self.received))
+                }
+                None => "Downloading".into(),
+            },
+            "done" => match self.total.or(Some(self.received)).filter(|size| *size > 0) {
+                Some(size) => crate::pages::format_bytes(size),
+                None => "Done".into(),
+            },
+            "canceled" => "Canceled".into(),
+            "error" => "Download failed".into(),
+            other => other.to_string(),
+        }
+    }
+}
+
+/// The action buttons a downloads-bubble row offers, in paint order.
+/// Which set applies is a function of the row's state alone, so the
+/// painter and the hit test cannot disagree.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DownloadAction {
+    Open,
+    Cancel,
+    Retry,
+    Remove,
+}
+
+impl DownloadAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            DownloadAction::Open => "Open",
+            DownloadAction::Cancel => "Cancel",
+            DownloadAction::Retry => "Retry",
+            DownloadAction::Remove => "Remove",
+        }
+    }
+
+    fn hit(self, index: usize) -> Hit {
+        match self {
+            DownloadAction::Open => Hit::DownloadOpen(index),
+            DownloadAction::Cancel => Hit::DownloadCancel(index),
+            DownloadAction::Retry => Hit::DownloadRetry(index),
+            DownloadAction::Remove => Hit::DownloadRemove(index),
+        }
+    }
+}
+
+pub fn download_actions(row: &DownloadRow) -> &'static [DownloadAction] {
+    match row.state.as_str() {
+        "progressing" => &[DownloadAction::Cancel],
+        "done" => &[DownloadAction::Open, DownloadAction::Remove],
+        "canceled" | "error" => &[DownloadAction::Retry, DownloadAction::Remove],
+        _ => &[DownloadAction::Remove],
+    }
+}
+
+/// The bookmark editor bubble's model: the name field's text and caret.
+/// The host owns it while the bubble is open and routes editing keys
+/// to it; `Done` applies `name`, `Remove` deletes the bookmark.
+#[derive(Clone, PartialEq, Debug)]
+pub struct BookmarkEditor {
+    pub url: String,
+    pub name: String,
+    pub folder: String,
+    /// Caret position in `name`, in chars.
+    pub cursor: usize,
+    /// True when the star press just added this bookmark (the bubble
+    /// title reads "Bookmark added"); false when editing an existing
+    /// bookmark ("Edit bookmark").
+    pub fresh: bool,
+}
+
+impl BookmarkEditor {
+    pub fn new(url: &str, title: &str, folder: &str, fresh: bool) -> Self {
+        Self {
+            url: url.to_string(),
+            name: title.to_string(),
+            folder: if folder.is_empty() { "Bookmarks bar".into() } else { folder.to_string() },
+            cursor: title.chars().count(),
+            fresh,
+        }
+    }
+
+    pub fn title(&self) -> &'static str {
+        if self.fresh { "Bookmark added" } else { "Edit bookmark" }
+    }
+
+    pub fn insert(&mut self, ch: char) {
+        if ch.is_control() {
+            return;
+        }
+        let byte = self.name.char_indices().nth(self.cursor).map(|(byte, _)| byte).unwrap_or(self.name.len());
+        self.name.insert(byte, ch);
+        self.cursor += 1;
+    }
+
+    pub fn backspace(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        self.cursor -= 1;
+        let byte = self.name.char_indices().nth(self.cursor).map(|(byte, _)| byte).unwrap_or(self.name.len());
+        self.name.remove(byte);
+    }
+
+    pub fn move_cursor(&mut self, delta: i32) {
+        let len = self.name.chars().count() as i32;
+        self.cursor = (self.cursor as i32 + delta).clamp(0, len) as usize;
+    }
+
+    /// The title `Done` stores: the edited name, or the URL when the
+    /// field was cleared (a bookmark row needs a label).
+    pub fn applied_title(&self) -> String {
+        let name = self.name.trim();
+        if name.is_empty() { self.url.clone() } else { name.to_string() }
+    }
+}
+
+/// Time ranges in the Delete-browsing-data dialog, in display order.
+/// The keys are the `range` values of the `clear-data` command.
+pub const CLEAR_RANGES: [(&str, &str); 5] = [
+    ("Last hour", "hour"),
+    ("Last 24 hours", "day"),
+    ("Last 7 days", "week"),
+    ("Last 4 weeks", "month"),
+    ("All time", "all"),
+];
+
+/// Data types in the dialog, in display order: label, command `types`
+/// key, and the line under the label.
+pub const CLEAR_TYPES: [(&str, &str, &str); 3] = [
+    ("Browsing history", "history", "Pages Mithu stored on this computer"),
+    ("Download history", "downloads", "Removes the list. The files stay."),
+    ("Site settings", "site", "Permission choices and per-site exceptions"),
+];
+
+/// The Delete-browsing-data dialog's selections. The defaults match
+/// Chromium's: the shortest range, everything selected.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ClearData {
+    /// Index into [`CLEAR_RANGES`].
+    pub range: usize,
+    pub history: bool,
+    pub downloads: bool,
+    pub site_data: bool,
+}
+
+impl Default for ClearData {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ClearData {
+    pub fn new() -> Self {
+        Self { range: 0, history: true, downloads: true, site_data: true }
+    }
+
+    pub fn selected(&self, index: usize) -> bool {
+        match index {
+            0 => self.history,
+            1 => self.downloads,
+            _ => self.site_data,
+        }
+    }
+
+    pub fn toggle(&mut self, index: usize) {
+        match index {
+            0 => self.history = !self.history,
+            1 => self.downloads = !self.downloads,
+            _ => self.site_data = !self.site_data,
+        }
+    }
+
+    pub fn any_selected(&self) -> bool {
+        self.history || self.downloads || self.site_data
+    }
+
+    /// The `mithu://do` command that performs the clearing, in the
+    /// command layer both hosts already route prefs changes through.
+    pub fn spec(&self) -> String {
+        let mut types = Vec::new();
+        if self.history {
+            types.push(CLEAR_TYPES[0].1);
+        }
+        if self.downloads {
+            types.push(CLEAR_TYPES[1].1);
+        }
+        if self.site_data {
+            types.push(CLEAR_TYPES[2].1);
+        }
+        format!(
+            "mithu://do?op=clear-data&range={}&types={}&back=mithu://settings/privacy",
+            CLEAR_RANGES[self.range.min(CLEAR_RANGES.len() - 1)].1,
+            types.join(",")
+        )
+    }
+}
+
+/// The zoom bubble's percentage label for a zoom factor.
+pub fn zoom_percent(factor: f32) -> String {
+    format!("{}%", (factor * 100.0).round() as u32)
+}
+
 /// Pointer travel (DIP) before a pressed tab becomes a drag.
 const TAB_DRAG_THRESHOLD: f32 = 8.0;
 
@@ -652,6 +931,24 @@ pub enum Hit {
     /// The omnibox security chip: toggles the page-info popup.
     PageInfo,
     Star,
+    /// The toolbar downloads button: toggles the downloads bubble.
+    Downloads,
+    /// Downloads bubble row actions. The index is into `State::downloads`
+    /// (record order), not the bubble's display order.
+    DownloadOpen(usize),
+    DownloadCancel(usize),
+    DownloadRetry(usize),
+    DownloadRemove(usize),
+    /// The downloads bubble's footer: open the full downloads page.
+    DownloadsAll,
+    /// Bookmark editor bubble buttons.
+    BookmarkRemove,
+    BookmarkDone,
+    /// Delete-browsing-data dialog controls.
+    ClearRange(usize),
+    ClearToggle(usize),
+    ClearCancel,
+    ClearConfirm,
     Extensions,
     Profile,
     Menu,
@@ -695,6 +992,8 @@ struct Tools {
     home: Rect,
     address: Rect,
     star: Rect,
+    /// Zero-width when the profile has no downloads to show.
+    downloads: Rect,
     extensions: Rect,
     profile: Rect,
     menu: Rect,
@@ -717,7 +1016,7 @@ pub fn paint(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     paint_tab_strip(pixels, width, height, state);
     paint_captions(pixels, width, height, state);
 
-    let tools = toolbar(w, state.scale, state.show_home);
+    let tools = state_tools(state);
     tool_icon(pixels, width, height, state, tools.back, Kind::Back, state.can_back);
     tool_icon(pixels, width, height, state, tools.forward, Kind::Forward, state.can_forward);
     let reload_kind = if state.loading { Kind::Stop } else { Kind::Reload };
@@ -739,6 +1038,14 @@ pub fn paint(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     }
     paint_omnibox(pixels, width, height, state, &tools, popup_open);
 
+    if tools.downloads.w > 0.0 {
+        tool_icon(pixels, width, height, state, tools.downloads, Kind::Download, true);
+        // A primary dot badges the button while any download runs.
+        if state.downloads.iter().any(|row| row.progressing()) {
+            let (cx, cy) = (tools.downloads.right() - dip(7.0), tools.downloads.y + dip(7.0));
+            fill_circle(pixels, width, height, cx, cy, dip(3.5), p.primary);
+        }
+    }
     tool_icon(pixels, width, height, state, tools.extensions, Kind::Extensions, true);
     tool_icon(pixels, width, height, state, tools.profile, Kind::Avatar, true);
     tool_icon(pixels, width, height, state, tools.menu, Kind::Menu, true);
@@ -762,8 +1069,17 @@ pub fn paint(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     if state.profile {
         paint_profile_card(pixels, width, height, state);
     }
+    if state.downloads_open {
+        paint_downloads(pixels, width, height, state);
+    }
     if state.page_info {
         paint_page_info(pixels, width, height, state);
+    }
+    if state.bookmark_editor.is_some() {
+        paint_bookmark_editor(pixels, width, height, state);
+    }
+    if state.zoom_bubble.is_some() {
+        paint_zoom_bubble(pixels, width, height, state);
     }
     if let Some(popup) = state.menu {
         paint_menu(pixels, width, height, state, popup);
@@ -776,6 +1092,10 @@ pub fn paint(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
         paint_permission(pixels, width, height, state);
     }
     paint_tooltips(pixels, width, height, state, &tools);
+    // The clear-data dialog is modal: it paints over everything else.
+    if state.clear_data.is_some() {
+        paint_clear_data(pixels, width, height, state);
+    }
 }
 
 fn shift_geom(geom: &mut TabGeom, dx: f32) {
@@ -1220,6 +1540,30 @@ pub fn hit(state: &State<'_>, x: f32, y: f32) -> Hit {
             return Hit::Panel;
         }
     }
+    if let Some(clear) = state.clear_data {
+        // Modal: every press lands on the dialog or is swallowed.
+        let rect = clear_data_rect(state);
+        if rect.contains(x, y) {
+            for index in 0..CLEAR_RANGES.len() {
+                if clear_range_rect(rect, index).contains(x, y) {
+                    return Hit::ClearRange(index);
+                }
+            }
+            for index in 0..CLEAR_TYPES.len() {
+                if clear_type_rect(rect, index).contains(x, y) {
+                    return Hit::ClearToggle(index);
+                }
+            }
+            let (cancel, confirm) = clear_button_rects(rect);
+            if cancel.contains(x, y) {
+                return Hit::ClearCancel;
+            }
+            if confirm.contains(x, y) && clear.any_selected() {
+                return Hit::ClearConfirm;
+            }
+        }
+        return Hit::Panel;
+    }
     if state.group_editor {
         let card = group_card(state);
         if card.contains(x, y) {
@@ -1240,7 +1584,7 @@ pub fn hit(state: &State<'_>, x: f32, y: f32) -> Hit {
             return Hit::Panel;
         }
     }
-    let tools = toolbar(state.width, state.scale, state.show_home);
+    let tools = state_tools(state);
     if state.menu.is_some() {
         if let Some(hit) = menu_hit(state, x, y) {
             return hit;
@@ -1262,6 +1606,52 @@ pub fn hit(state: &State<'_>, x: f32, y: f32) -> Hit {
     }
     if state.profile && profile_rect(state).contains(x, y) {
         return Hit::Panel;
+    }
+    if state.downloads_open {
+        let rect = downloads_rect(state);
+        if rect.contains(x, y) {
+            if downloads_footer_rect(state).contains(x, y) {
+                return Hit::DownloadsAll;
+            }
+            for (pos, index) in download_display(state).into_iter().enumerate() {
+                let row = &state.downloads[index];
+                for (action, cell) in download_action_rects(state, pos, row) {
+                    if cell.contains(x, y) {
+                        return action.hit(index);
+                    }
+                }
+            }
+            return Hit::Panel;
+        }
+    }
+    if state.bookmark_editor.is_some() {
+        let rect = bookmark_editor_rect(state);
+        if rect.contains(x, y) {
+            let (remove, done) = bookmark_editor_buttons(state);
+            if remove.contains(x, y) {
+                return Hit::BookmarkRemove;
+            }
+            if done.contains(x, y) {
+                return Hit::BookmarkDone;
+            }
+            return Hit::Panel;
+        }
+    }
+    if state.zoom_bubble.is_some() {
+        let rect = zoom_bubble_rect(state);
+        if rect.contains(x, y) {
+            let cells = zoom_bubble_cells(state);
+            if cells[0].contains(x, y) {
+                return Hit::Zoom(-1);
+            }
+            if cells[1].contains(x, y) {
+                return Hit::Zoom(1);
+            }
+            if cells[2].contains(x, y) {
+                return Hit::Zoom(0);
+            }
+            return Hit::Panel;
+        }
     }
     if state.page_info && page_info_rect(state).contains(x, y) {
         return Hit::Panel;
@@ -1336,6 +1726,9 @@ pub fn hit(state: &State<'_>, x: f32, y: f32) -> Hit {
         }
         if tools.star.contains(x, y) {
             return Hit::Star;
+        }
+        if tools.downloads.w > 0.0 && tools.downloads.contains(x, y) {
+            return Hit::Downloads;
         }
         if tools.extensions.contains(x, y) {
             return Hit::Extensions;
@@ -1434,6 +1827,11 @@ fn shallow<'a>(state: &State<'a>) -> State<'a> {
         tab_search: false,
         extensions: false,
         profile: false,
+        downloads: Vec::new(),
+        downloads_open: false,
+        bookmark_editor: None,
+        zoom_bubble: None,
+        clear_data: None,
         page_info: false,
         tab_drag: None,
         suggestions: Vec::new(),
@@ -1552,7 +1950,7 @@ fn tab_layout(width_px: f32, tabs_in: &[TabPaint], scale: f32) -> (Vec<TabGeom>,
     (tabs, plus, search)
 }
 
-fn toolbar(width_px: f32, scale: f32, show_home: bool) -> Tools {
+fn toolbar(width_px: f32, scale: f32, show_home: bool, show_downloads: bool) -> Tools {
     let scale = unit(scale);
     let width = width_px / scale;
     let y = TAB_H + (TOOLBAR_H - BTN) / 2.0;
@@ -1570,17 +1968,32 @@ fn toolbar(width_px: f32, scale: f32, show_home: bool) -> Tools {
     let menu_x = width - TOOLBAR_MARGIN - BTN;
     let profile_x = menu_x - TOOLBAR_GAP - BTN;
     let extensions_x = profile_x - TOOLBAR_GAP - BTN;
+    // The downloads button takes the slot left of extensions when the
+    // profile has downloads; without it the layout is the classic one.
+    let downloads_x = extensions_x - TOOLBAR_GAP - BTN;
     let menu = box_px(menu_x, y, BTN, BTN, scale);
     let profile = box_px(profile_x, y, BTN, BTN, scale);
     let extensions = box_px(extensions_x, y, BTN, BTN, scale);
-    let address_w = (extensions_x - LOCATION_MARGIN - left).max(80.0);
+    let downloads = if show_downloads {
+        box_px(downloads_x, y, BTN, BTN, scale)
+    } else {
+        Rect { x: snap(extensions_x, scale), y: snap(y, scale), w: 0.0, h: 0.0 }
+    };
+    let right_edge = if show_downloads { downloads_x } else { extensions_x };
+    let address_w = (right_edge - LOCATION_MARGIN - left).max(80.0);
     let ly = TAB_H + (TOOLBAR_H - LOCATION_H) / 2.0;
     let address = box_px(left, ly, address_w, LOCATION_H, scale);
     // Page-action button: 20 DIP icon, the trailing edge padding is measured to the icon.
     let star_size = PAGE_ACTION_BUTTON + 4.0;
     let star_x = left + address_w - TRAILING_EDGE - TOOLBAR_ICON - (star_size - TOOLBAR_ICON) / 2.0;
     let star = box_px(star_x, ly + (LOCATION_H - star_size) / 2.0, star_size, star_size, scale);
-    Tools { back, forward, reload, home, address, star, extensions, profile, menu }
+    Tools { back, forward, reload, home, address, star, downloads, extensions, profile, menu }
+}
+
+/// The toolbar layout for a state: the downloads slot appears exactly
+/// when the state carries downloads.
+fn state_tools(state: &State<'_>) -> Tools {
+    toolbar(state.width, state.scale, state.show_home, !state.downloads.is_empty())
 }
 
 fn bookmark_rects(state: &State<'_>) -> Vec<Rect> {
@@ -1663,6 +2076,7 @@ fn paint_tooltips(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>
         (tools.reload, reload_tip, true),
         (tools.home, "Open the home page", state.show_home && tools.home.w > 0.0),
         (tools.star, "Bookmark this tab", true),
+        (tools.downloads, "Downloads", tools.downloads.w > 0.0),
         (tools.extensions, "Extensions", true),
         (tools.profile, "Profile", true),
         (tools.menu, "Customize and control Mithu", true),
@@ -1975,13 +2389,13 @@ fn paint_tab_search(pixels: &mut [u32], width: u32, height: u32, state: &State<'
 }
 
 fn extensions_rect(state: &State<'_>) -> Rect {
-    let tools = toolbar(state.width, state.scale, state.show_home);
+    let tools = state_tools(state);
     let w = dip(320.0);
     Rect { x: (tools.extensions.right() - w).min(state.width - w - dip(8.0)).max(dip(8.0)), y: tools.extensions.bottom() + dip(6.0), w, h: dip(100.0) }
 }
 
 fn profile_rect(state: &State<'_>) -> Rect {
-    let tools = toolbar(state.width, state.scale, state.show_home);
+    let tools = state_tools(state);
     let w = dip(320.0);
     Rect { x: (tools.profile.right() - w).min(state.width - w - dip(8.0)).max(dip(8.0)), y: tools.profile.bottom() + dip(6.0), w, h: dip(196.0) }
 }
@@ -2026,7 +2440,7 @@ fn paint_profile_card(pixels: &mut [u32], width: u32, height: u32, state: &State
 /// Page-info popup: anchored under the omnibox, left-aligned with it, like
 /// Chromium's bubble anchored to the security chip.
 fn page_info_rect(state: &State<'_>) -> Rect {
-    let tools = toolbar(state.width, state.scale, state.show_home);
+    let tools = state_tools(state);
     let w = dip(360.0);
     let x = tools.address.x.min(state.width - w - dip(8.0)).max(dip(8.0));
     Rect { x, y: tools.address.bottom() + dip(6.0), w, h: dip(112.0) }
@@ -2065,6 +2479,358 @@ fn paint_page_info(pixels: &mut [u32], width: u32, height: u32, state: &State<'_
     // The full address, dimmed, under the security line.
     if !shown.is_empty() {
         draw_text_fade(pixels, width, height, state.fonts, left, rect.y + dip(94.0), UI_FONT, p.text_secondary, shown, left, right, dip(12.0));
+    }
+}
+
+// Downloads bubble: anchored under the toolbar downloads button, like
+// the extensions panel is anchored under its own button.
+
+/// Rows the downloads bubble lists at most; the page shows the rest.
+const MAX_DOWNLOAD_ROWS: usize = 5;
+const DOWNLOADS_W: f32 = 360.0;
+const DOWNLOADS_HEADER_H: f32 = 46.0;
+const DOWNLOAD_ROW_H: f32 = 56.0;
+const DOWNLOADS_FOOTER_H: f32 = 38.0;
+
+/// Indices into `state.downloads` in display order: newest first,
+/// capped at [`MAX_DOWNLOAD_ROWS`]. Hit results carry these absolute
+/// indices, so hosts index their stored list directly.
+fn download_display(state: &State<'_>) -> Vec<usize> {
+    let mut indices: Vec<usize> = (0..state.downloads.len()).collect();
+    indices.reverse();
+    indices.truncate(MAX_DOWNLOAD_ROWS);
+    indices
+}
+
+fn downloads_rect(state: &State<'_>) -> Rect {
+    let tools = state_tools(state);
+    let w = dip(DOWNLOADS_W);
+    let rows = download_display(state).len() as f32;
+    let h = dip(DOWNLOADS_HEADER_H) + rows * dip(DOWNLOAD_ROW_H) + dip(DOWNLOADS_FOOTER_H);
+    Rect {
+        x: (tools.downloads.right() - w).min(state.width - w - dip(8.0)).max(dip(8.0)),
+        y: tools.downloads.bottom() + dip(6.0),
+        w,
+        h,
+    }
+}
+
+fn download_row_rect(state: &State<'_>, pos: usize) -> Rect {
+    let rect = downloads_rect(state);
+    Rect {
+        x: rect.x,
+        y: rect.y + dip(DOWNLOADS_HEADER_H) + pos as f32 * dip(DOWNLOAD_ROW_H),
+        w: rect.w,
+        h: dip(DOWNLOAD_ROW_H),
+    }
+}
+
+fn downloads_footer_rect(state: &State<'_>) -> Rect {
+    let rect = downloads_rect(state);
+    Rect { x: rect.x, y: rect.bottom() - dip(DOWNLOADS_FOOTER_H), w: rect.w, h: dip(DOWNLOADS_FOOTER_H) }
+}
+
+/// A row's action pills, right-aligned in paint order. The single
+/// geometry source for the row's buttons, shared by paint and hit.
+fn download_action_rects(state: &State<'_>, pos: usize, row: &DownloadRow) -> Vec<(DownloadAction, Rect)> {
+    let row_rect = download_row_rect(state, pos);
+    let actions = download_actions(row);
+    let widths: Vec<f32> = actions
+        .iter()
+        .map(|action| text_width(state.fonts, action.label(), UI_FONT) + dip(20.0))
+        .collect();
+    let total: f32 = widths.iter().sum::<f32>() + dip(6.0) * (actions.len().saturating_sub(1)) as f32;
+    let mut x = row_rect.right() - dip(16.0) - total;
+    let mut cells = Vec::with_capacity(actions.len());
+    for (action, w) in actions.iter().zip(widths) {
+        cells.push((
+            *action,
+            Rect { x, y: row_rect.y + (row_rect.h - dip(24.0)) / 2.0, w, h: dip(24.0) },
+        ));
+        x += w + dip(6.0);
+    }
+    cells
+}
+
+fn paint_downloads(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
+    let p = pal();
+    let rect = downloads_rect(state);
+    elevated(pixels, width, height, rect, dip(BUBBLE_RADIUS), p.popup);
+    let cy = rect.y + dip(DOWNLOADS_HEADER_H) / 2.0;
+    icons::blit(pixels, width, height, rect.x + dip(20.0), (cy - dip(10.0)).round(), dip(20.0), Kind::Download, p.text_secondary);
+    draw_text(pixels, width, height, state.fonts, rect.x + dip(52.0), text_baseline(cy, 15.0), 15.0, p.text, "Downloads");
+    for (pos, index) in download_display(state).into_iter().enumerate() {
+        let row = &state.downloads[index];
+        let row_rect = download_row_rect(state, pos);
+        if row_rect.contains(state.pointer.0, state.pointer.1) {
+            fill_rect_alpha(pixels, width, height, row_rect.x, row_rect.y, row_rect.w, row_rect.h, p.ink.0, p.ink.1);
+        }
+        let cells = download_action_rects(state, pos, row);
+        let text_right = cells.first().map(|(_, cell)| cell.x - dip(12.0)).unwrap_or_else(|| row_rect.right() - dip(16.0));
+        let left = row_rect.x + dip(20.0);
+        draw_text_fade(pixels, width, height, state.fonts, left, row_rect.y + dip(24.0), MENU_FONT, p.text, &row.name, left, text_right, dip(12.0));
+        draw_text_fade(pixels, width, height, state.fonts, left, row_rect.y + dip(44.0), UI_FONT, p.text_secondary, &row.status_text(), left, text_right, dip(12.0));
+        if row.progressing() {
+            let bar = Rect { x: left, y: row_rect.bottom() - dip(7.0), w: (row_rect.right() - dip(16.0) - left).max(0.0), h: dip(3.0) };
+            fill_round(pixels, width, height, bar.x, bar.y, bar.w, bar.h, bar.h / 2.0, p.divider);
+            let filled = match row.progress() {
+                Some(fraction) => bar.w * fraction,
+                // No total: an indeterminate segment, a third of the track.
+                None => bar.w / 3.0,
+            };
+            if filled > 0.0 {
+                fill_round(pixels, width, height, bar.x, bar.y, filled, bar.h, bar.h / 2.0, p.primary);
+            }
+        }
+        for (action, cell) in cells {
+            stroke_round(pixels, width, height, cell.x, cell.y, cell.w, cell.h, cell.h / 2.0, dip(1.0), p.divider);
+            if cell.contains(state.pointer.0, state.pointer.1) {
+                fill_round_alpha(pixels, width, height, cell.x, cell.y, cell.w, cell.h, cell.h / 2.0, p.ink.0, p.ink.1);
+            }
+            let label = action.label();
+            let tw = text_width(state.fonts, label, UI_FONT);
+            draw_text(pixels, width, height, state.fonts, cell.x + (cell.w - tw) / 2.0, text_baseline(cell.y + cell.h / 2.0, UI_FONT), UI_FONT, p.primary, label);
+        }
+    }
+    let footer = downloads_footer_rect(state);
+    fill_rect(pixels, width, height, footer.x, footer.y, footer.w, dip(1.0).max(1.0), p.divider);
+    if footer.contains(state.pointer.0, state.pointer.1) {
+        fill_rect_alpha(pixels, width, height, footer.x, footer.y, footer.w, footer.h, p.ink.0, p.ink.1);
+    }
+    draw_text(pixels, width, height, state.fonts, footer.x + dip(20.0), text_baseline(footer.y + footer.h / 2.0, MENU_FONT), MENU_FONT, p.primary, "See all downloads");
+}
+
+// Bookmark editor bubble: anchored under the omnibox, right-aligned
+// with it — the mirror of the page-info bubble at the other end.
+
+fn bookmark_editor_rect(state: &State<'_>) -> Rect {
+    let tools = state_tools(state);
+    let w = dip(320.0);
+    let x = (tools.address.right() - w).min(state.width - w - dip(8.0)).max(dip(8.0));
+    Rect { x, y: tools.address.bottom() + dip(6.0), w, h: dip(190.0) }
+}
+
+fn bookmark_editor_field(state: &State<'_>) -> Rect {
+    let rect = bookmark_editor_rect(state);
+    Rect { x: rect.x + dip(16.0), y: rect.y + dip(48.0), w: rect.w - dip(32.0), h: dip(36.0) }
+}
+
+/// The editor's Remove (left) and Done (right) buttons.
+fn bookmark_editor_buttons(state: &State<'_>) -> (Rect, Rect) {
+    let rect = bookmark_editor_rect(state);
+    let y = rect.bottom() - dip(48.0);
+    let done_w = text_width(state.fonts, "Done", UI_FONT) + dip(28.0);
+    let remove_w = text_width(state.fonts, "Remove", UI_FONT) + dip(28.0);
+    let done = Rect { x: rect.right() - dip(16.0) - done_w, y, w: done_w, h: dip(32.0) };
+    let remove = Rect { x: rect.x + dip(16.0), y, w: remove_w, h: dip(32.0) };
+    (remove, done)
+}
+
+fn paint_bookmark_editor(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
+    let Some(editor) = &state.bookmark_editor else { return };
+    let p = pal();
+    let rect = bookmark_editor_rect(state);
+    elevated(pixels, width, height, rect, dip(BUBBLE_RADIUS), p.popup);
+    let left = rect.x + dip(16.0);
+    draw_text(pixels, width, height, state.fonts, left, rect.y + dip(32.0), 15.0, p.text, editor.title());
+    // Name field, drawn like the omnibox: container fill, text, caret.
+    let field = bookmark_editor_field(state);
+    fill_round(pixels, width, height, field.x, field.y, field.w, field.h, dip(8.0), p.omnibox);
+    stroke_round(pixels, width, height, field.x, field.y, field.w, field.h, dip(8.0), dip(1.0), p.divider);
+    let cy = field.y + field.h / 2.0;
+    let text_left = field.x + dip(10.0);
+    let text_right = field.right() - dip(10.0);
+    draw_text_fade(pixels, width, height, state.fonts, text_left, text_baseline(cy, MENU_FONT), MENU_FONT, p.text, &editor.name, text_left, text_right, dip(8.0));
+    let caret_text: String = editor.name.chars().take(editor.cursor).collect();
+    let caret = text_left + text_width(state.fonts, &caret_text, MENU_FONT);
+    if caret < text_right {
+        fill_rect(pixels, width, height, caret.round(), (cy - dip(9.0)).round(), dip(1.0).max(1.0), dip(18.0), p.text);
+    }
+    // Folder row: the folder is a label in this build, not a picker.
+    let folder_y = field.bottom() + dip(26.0);
+    icons::blit(pixels, width, height, left, (folder_y - dip(8.0)).round(), dip(16.0), Kind::Folder, p.text_secondary);
+    draw_text(pixels, width, height, state.fonts, left + dip(24.0), text_baseline(folder_y, MENU_FONT), MENU_FONT, p.text_secondary, "Folder");
+    let folder_left = left + dip(76.0);
+    draw_text_fade(pixels, width, height, state.fonts, folder_left, text_baseline(folder_y, MENU_FONT), MENU_FONT, p.text, &editor.folder, folder_left, rect.right() - dip(16.0), dip(8.0));
+    let (remove, done) = bookmark_editor_buttons(state);
+    let on_primary = if state.dark { rgb(0x06, 0x2E, 0x6F) } else { rgb(0xFF, 0xFF, 0xFF) };
+    for (cell, label, filled) in [(remove, "Remove", false), (done, "Done", true)] {
+        if filled {
+            fill_round(pixels, width, height, cell.x, cell.y, cell.w, cell.h, cell.h / 2.0, p.primary);
+        } else {
+            stroke_round(pixels, width, height, cell.x, cell.y, cell.w, cell.h, cell.h / 2.0, dip(1.0), p.divider);
+            if cell.contains(state.pointer.0, state.pointer.1) {
+                fill_round_alpha(pixels, width, height, cell.x, cell.y, cell.w, cell.h, cell.h / 2.0, p.ink.0, p.ink.1);
+            }
+        }
+        let tw = text_width(state.fonts, label, UI_FONT);
+        let color = if filled { on_primary } else { p.primary };
+        draw_text(pixels, width, height, state.fonts, cell.x + (cell.w - tw) / 2.0, text_baseline(cell.y + cell.h / 2.0, UI_FONT), UI_FONT, color, label);
+    }
+}
+
+// Zoom bubble: the transient card Chromium shows on a zoom change,
+// anchored under the omnibox's right end.
+
+fn zoom_bubble_rect(state: &State<'_>) -> Rect {
+    let tools = state_tools(state);
+    let w = dip(248.0);
+    let x = (tools.address.right() - w).min(state.width - w - dip(8.0)).max(dip(8.0));
+    Rect { x, y: tools.address.bottom() + dip(6.0), w, h: dip(48.0) }
+}
+
+/// The bubble's minus, plus, and reset cells, in hit order.
+fn zoom_bubble_cells(state: &State<'_>) -> [Rect; 3] {
+    let rect = zoom_bubble_rect(state);
+    let y = rect.y + dip(10.0);
+    let minus = Rect { x: rect.x + dip(12.0), y, w: dip(28.0), h: dip(28.0) };
+    let plus = Rect { x: minus.right() + dip(52.0), y, w: dip(28.0), h: dip(28.0) };
+    let reset = Rect { x: rect.right() - dip(12.0) - dip(52.0), y, w: dip(52.0), h: dip(28.0) };
+    [minus, plus, reset]
+}
+
+fn paint_zoom_bubble(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
+    let Some(factor) = state.zoom_bubble else { return };
+    let p = pal();
+    let rect = zoom_bubble_rect(state);
+    elevated(pixels, width, height, rect, dip(BUBBLE_RADIUS), p.popup);
+    let cells = zoom_bubble_cells(state);
+    let cy = rect.y + rect.h / 2.0;
+    for (cell, glyph) in [(cells[0], "\u{2212}"), (cells[1], "+")] {
+        let b = Rect { x: cell.x + dip(2.0), y: cell.y + dip(1.0), w: cell.w - dip(4.0), h: cell.h - dip(2.0) };
+        stroke_round(pixels, width, height, b.x, b.y, b.w, b.h, dip(6.0), dip(1.0), p.divider);
+        if cell.contains(state.pointer.0, state.pointer.1) {
+            fill_round_alpha(pixels, width, height, b.x, b.y, b.w, b.h, dip(6.0), p.ink.0, p.ink.1);
+        }
+        let tw = text_width(state.fonts, glyph, UI_FONT);
+        draw_text(pixels, width, height, state.fonts, cell.x + (cell.w - tw) / 2.0, text_baseline(cy, UI_FONT), UI_FONT, p.text, glyph);
+    }
+    let percent = zoom_percent(factor);
+    let pw = text_width(state.fonts, &percent, UI_FONT);
+    let mid = (cells[0].right() + cells[1].x) / 2.0;
+    draw_text(pixels, width, height, state.fonts, mid - pw / 2.0, text_baseline(cy, UI_FONT), UI_FONT, p.text, &percent);
+    let reset = cells[2];
+    if reset.contains(state.pointer.0, state.pointer.1) {
+        fill_round_alpha(pixels, width, height, reset.x, reset.y, reset.w, reset.h, dip(6.0), p.ink.0, p.ink.1);
+    }
+    let tw = text_width(state.fonts, "Reset", UI_FONT);
+    draw_text(pixels, width, height, state.fonts, reset.x + (reset.w - tw) / 2.0, text_baseline(cy, UI_FONT), UI_FONT, p.primary, "Reset");
+}
+
+// Delete-browsing-data dialog: a centered modal card. The range rows
+// and type rows stack from the top; the buttons sit at the bottom.
+// Every sub-rect derives from `clear_data_rect` alone, so paint and
+// hit-testing share the layout.
+
+const CLEAR_W: f32 = 360.0;
+const CLEAR_TITLE_H: f32 = 52.0;
+const CLEAR_CAPTION_H: f32 = 20.0;
+const CLEAR_RANGE_H: f32 = 30.0;
+const CLEAR_TYPE_H: f32 = 40.0;
+const CLEAR_BUTTONS_H: f32 = 56.0;
+
+fn clear_data_rect(state: &State<'_>) -> Rect {
+    let w = dip(CLEAR_W);
+    let h = dip(CLEAR_TITLE_H)
+        + dip(CLEAR_CAPTION_H)
+        + CLEAR_RANGES.len() as f32 * dip(CLEAR_RANGE_H)
+        + dip(10.0)
+        + CLEAR_TYPES.len() as f32 * dip(CLEAR_TYPE_H)
+        + dip(CLEAR_BUTTONS_H);
+    let x = ((state.width - w) / 2.0).max(dip(8.0));
+    let y = ((state.height - h) / 2.0).max(content_chrome(state) + dip(8.0));
+    Rect { x, y, w, h }
+}
+
+fn clear_range_rect(rect: Rect, index: usize) -> Rect {
+    Rect {
+        x: rect.x + dip(8.0),
+        y: rect.y + dip(CLEAR_TITLE_H) + dip(CLEAR_CAPTION_H) + index as f32 * dip(CLEAR_RANGE_H),
+        w: rect.w - dip(16.0),
+        h: dip(CLEAR_RANGE_H),
+    }
+}
+
+fn clear_type_top(rect: Rect) -> f32 {
+    rect.y + dip(CLEAR_TITLE_H) + dip(CLEAR_CAPTION_H) + CLEAR_RANGES.len() as f32 * dip(CLEAR_RANGE_H) + dip(10.0)
+}
+
+fn clear_type_rect(rect: Rect, index: usize) -> Rect {
+    Rect {
+        x: rect.x + dip(8.0),
+        y: clear_type_top(rect) + index as f32 * dip(CLEAR_TYPE_H),
+        w: rect.w - dip(16.0),
+        h: dip(CLEAR_TYPE_H),
+    }
+}
+
+fn clear_button_rects(rect: Rect) -> (Rect, Rect) {
+    let y = rect.bottom() - dip(CLEAR_BUTTONS_H) + dip(12.0);
+    let confirm = Rect { x: rect.right() - dip(16.0) - dip(104.0), y, w: dip(104.0), h: dip(32.0) };
+    let cancel = Rect { x: confirm.x - dip(8.0) - dip(80.0), y, w: dip(80.0), h: dip(32.0) };
+    (cancel, confirm)
+}
+
+fn paint_clear_data(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
+    let Some(clear) = state.clear_data else { return };
+    let p = pal();
+    let rect = clear_data_rect(state);
+    elevated(pixels, width, height, rect, dip(BUBBLE_RADIUS), p.popup);
+    let left = rect.x + dip(20.0);
+    draw_text(pixels, width, height, state.fonts, left, rect.y + dip(34.0), 15.0, p.text, "Delete browsing data");
+    let caption_y = rect.y + dip(CLEAR_TITLE_H) + dip(14.0);
+    draw_text(pixels, width, height, state.fonts, left, caption_y, UI_FONT, p.text_secondary, "Time range");
+    for (index, (label, _)) in CLEAR_RANGES.iter().enumerate() {
+        let row = clear_range_rect(rect, index);
+        if row.contains(state.pointer.0, state.pointer.1) {
+            fill_rect_alpha(pixels, width, height, row.x, row.y, row.w, row.h, p.ink.0, p.ink.1);
+        }
+        let (cx, cy) = (row.x + dip(14.0), row.y + row.h / 2.0);
+        stroke_circle(pixels, width, height, cx, cy, dip(7.0), dip(1.5), p.text_secondary);
+        if clear.range == index {
+            fill_circle(pixels, width, height, cx, cy, dip(3.5), p.primary);
+            stroke_circle(pixels, width, height, cx, cy, dip(7.0), dip(1.5), p.primary);
+        }
+        draw_text(pixels, width, height, state.fonts, row.x + dip(32.0), text_baseline(cy, MENU_FONT), MENU_FONT, p.text, label);
+    }
+    let type_top = clear_type_top(rect);
+    fill_rect(pixels, width, height, rect.x + dip(20.0), type_top - dip(6.0), rect.w - dip(40.0), dip(1.0).max(1.0), p.divider);
+    for (index, (label, _, sub)) in CLEAR_TYPES.iter().enumerate() {
+        let row = clear_type_rect(rect, index);
+        if row.contains(state.pointer.0, state.pointer.1) {
+            fill_rect_alpha(pixels, width, height, row.x, row.y, row.w, row.h, p.ink.0, p.ink.1);
+        }
+        let box_rect = Rect { x: row.x + dip(5.0), y: row.y + dip(4.0), w: dip(18.0), h: dip(18.0) };
+        if clear.selected(index) {
+            fill_round(pixels, width, height, box_rect.x, box_rect.y, box_rect.w, box_rect.h, dip(4.0), p.primary);
+            let (bx, by) = (box_rect.x, box_rect.y);
+            let mut check = PathBuilder::new();
+            check.move_to(bx + dip(4.0), by + dip(9.0));
+            check.line_to(bx + dip(8.0), by + dip(13.0));
+            check.line_to(bx + dip(14.0), by + dip(5.0));
+            stroke_path(pixels, width, height, check, dip(2.0), if state.dark { rgb(0x06, 0x2E, 0x6F) } else { rgb(0xFF, 0xFF, 0xFF) });
+        } else {
+            stroke_round(pixels, width, height, box_rect.x, box_rect.y, box_rect.w, box_rect.h, dip(4.0), dip(1.5), p.text_secondary);
+        }
+        draw_text(pixels, width, height, state.fonts, row.x + dip(32.0), row.y + dip(17.0), MENU_FONT, p.text, label);
+        draw_text(pixels, width, height, state.fonts, row.x + dip(32.0), row.y + dip(33.0), UI_FONT, p.text_secondary, sub);
+    }
+    let (cancel, confirm) = clear_button_rects(rect);
+    let on_primary = if state.dark { rgb(0x06, 0x2E, 0x6F) } else { rgb(0xFF, 0xFF, 0xFF) };
+    stroke_round(pixels, width, height, cancel.x, cancel.y, cancel.w, cancel.h, cancel.h / 2.0, dip(1.0), p.divider);
+    if cancel.contains(state.pointer.0, state.pointer.1) {
+        fill_round_alpha(pixels, width, height, cancel.x, cancel.y, cancel.w, cancel.h, cancel.h / 2.0, p.ink.0, p.ink.1);
+    }
+    let tw = text_width(state.fonts, "Cancel", UI_FONT);
+    draw_text(pixels, width, height, state.fonts, cancel.x + (cancel.w - tw) / 2.0, text_baseline(cancel.y + cancel.h / 2.0, UI_FONT), UI_FONT, p.primary, "Cancel");
+    if clear.any_selected() {
+        fill_round(pixels, width, height, confirm.x, confirm.y, confirm.w, confirm.h, confirm.h / 2.0, p.primary);
+        let tw = text_width(state.fonts, "Clear data", UI_FONT);
+        draw_text(pixels, width, height, state.fonts, confirm.x + (confirm.w - tw) / 2.0, text_baseline(confirm.y + confirm.h / 2.0, UI_FONT), UI_FONT, on_primary, "Clear data");
+    } else {
+        fill_round(pixels, width, height, confirm.x, confirm.y, confirm.w, confirm.h, confirm.h / 2.0, p.tonal);
+        let tw = text_width(state.fonts, "Clear data", UI_FONT);
+        draw_text(pixels, width, height, state.fonts, confirm.x + (confirm.w - tw) / 2.0, text_baseline(confirm.y + confirm.h / 2.0, UI_FONT), UI_FONT, p.text_secondary, "Clear data");
     }
 }
 
@@ -2248,7 +3014,7 @@ fn menu_rect(state: &State<'_>, popup: Popup) -> Rect {
     let h = menu_block_height(&state.menu_labels);
     match popup {
         Popup::App => {
-            let tools = toolbar(state.width, state.scale, state.show_home);
+            let tools = state_tools(state);
             Rect { x: (tools.menu.right() - w).max(dip(8.0)), y: tools.menu.bottom() + dip(2.0), w, h }
         }
         Popup::Context => Rect {
@@ -2344,7 +3110,7 @@ fn paint_group_editor(pixels: &mut [u32], width: u32, height: u32, state: &State
 }
 
 fn permission_bar(state: &State<'_>) -> Rect {
-    let tools = toolbar(state.width, state.scale, state.show_home);
+    let tools = state_tools(state);
     // Wide enough for the prompt, Block and Allow, like Chrome's permission bubble.
     let text = text_width(state.fonts, state.permission_prompt, MENU_FONT);
     let wanted = (dip(16.0) + text + dip(8.0) + dip(72.0) * 2.0 + dip(20.0) + dip(12.0)).ceil();
@@ -2791,6 +3557,11 @@ mod tests {
                 tab_search: false,
                 extensions: false,
                 profile: false,
+                downloads: Vec::new(),
+                downloads_open: false,
+                bookmark_editor: None,
+                zoom_bubble: None,
+                clear_data: None,
                 page_info: false,
                 tab_drag: None,
                 suggestions: Vec::new(),
@@ -2811,7 +3582,7 @@ mod tests {
 
     #[test]
     fn home_sits_between_reload_and_the_omnibox() {
-        let tools = toolbar(1280.0, 1.0, true);
+        let tools = toolbar(1280.0, 1.0, true, false);
         assert!(tools.home.x > tools.reload.x);
         assert!(tools.address.x > tools.home.x);
         assert!(tools.star.x > tools.address.x);
@@ -2822,7 +3593,7 @@ mod tests {
 
     #[test]
     fn toolbar_matches_chromium_metrics() {
-        let tools = toolbar(1280.0, 1.0, true);
+        let tools = toolbar(1280.0, 1.0, true, false);
         // TOOLBAR_INTERIOR_MARGIN 6, kToolbarButtonHeight 34, 2 DIP gaps.
         assert_eq!(tools.back.x, 6.0);
         assert_eq!(tools.back.w, 34.0);
@@ -2909,7 +3680,7 @@ mod tests {
             }
             assert_eq!(plus.x, plus.x.round());
             assert_eq!(search.y, search.y.round());
-            let tools = toolbar(1100.0 * scale, scale, true);
+            let tools = toolbar(1100.0 * scale, scale, true, false);
             assert_eq!(tools.address.x, tools.address.x.round());
             assert_eq!(tools.address.h, tools.address.h.round());
             assert!(tools.home.x > tools.reload.x);
@@ -3000,7 +3771,7 @@ mod tests {
     fn security_chip_hit_opens_page_info() {
         let fonts = FontBook::bundled();
         let mut state = test_state(&fonts, 1280.0, 720.0, false);
-        let tools = toolbar(state.width, state.scale, state.show_home);
+        let tools = state_tools(&state);
         let chip = security_chip(&state, &tools).expect("chip shown for an https page");
         let (cx, cy) = chip.center();
         assert_eq!(hit(&state, cx, cy), Hit::PageInfo);
@@ -3016,7 +3787,7 @@ mod tests {
     fn security_chip_widens_for_labelled_states() {
         let fonts = FontBook::bundled();
         let mut state = test_state(&fonts, 1280.0, 720.0, false);
-        let tools = toolbar(state.width, state.scale, state.show_home);
+        let tools = state_tools(&state);
         let https = security_chip(&state, &tools).expect("https chip");
         state.secure = Secure::Http;
         let http = security_chip(&state, &tools).expect("http chip");
@@ -3037,7 +3808,7 @@ mod tests {
         let mut state = test_state(&fonts, 1280.0, 720.0, false);
         state.page_info = true;
         let rect = page_info_rect(&state);
-        let tools = toolbar(state.width, state.scale, state.show_home);
+        let tools = state_tools(&state);
         assert_eq!(rect.x, tools.address.x);
         assert!(rect.y > tools.address.bottom());
         let (cx, cy) = rect.center();
@@ -3331,7 +4102,7 @@ mod tests {
         state.cursor = 3;
         state.suggestions = build_suggestions("git", sample_matches());
         begin_paint(&state);
-        let tools = toolbar(state.width, state.scale, state.show_home);
+        let tools = state_tools(&state);
         // Two-line rows (search, bookmark, titled history) are taller
         // than the single-line row (title-less history).
         let heights: Vec<f32> = (0..4)
@@ -3384,7 +4155,7 @@ mod tests {
         let closed = render(false);
         // Inside the dropdown the two renders agree pixel for pixel: the
         // card fully covers the bar chips behind it.
-        let tools = toolbar(1280.0, 1.0, true);
+        let tools = toolbar(1280.0, 1.0, true, false);
         let mut state = test_state(&fonts, 1280.0, 720.0, false);
         state.suggestions = build_suggestions("git", sample_matches());
         begin_paint(&state);
@@ -3448,5 +4219,207 @@ mod tests {
         let (tabs, _, _) = strip_layout(&state);
         assert_eq!(tabs[1].view.x, base[1].view.x);
         assert_eq!(tabs[2].view.x, base[2].view.x);
+    }
+
+    fn sample_downloads() -> Vec<DownloadRow> {
+        // Record order: oldest first.
+        vec![
+            DownloadRow { name: "photo.png".into(), url: "https://a.test/photo.png".into(), state: "done".into(), received: 842_000, total: Some(842_000) },
+            DownloadRow { name: "notes.pdf".into(), url: "https://a.test/notes.pdf".into(), state: "progressing".into(), received: 120_000, total: None },
+            DownloadRow { name: "big.zip".into(), url: "https://a.test/big.zip".into(), state: "progressing".into(), received: 500, total: Some(2_000) },
+            DownloadRow { name: "old.iso".into(), url: "https://a.test/old.iso".into(), state: "error".into(), received: 10, total: None },
+        ]
+    }
+
+    #[test]
+    fn download_row_progress_and_status_text() {
+        let rows = sample_downloads();
+        // Known total: fraction and "x of y" text.
+        assert_eq!(rows[2].progress(), Some(0.25));
+        assert_eq!(rows[2].status_text(), "500 B of 2.0 KB");
+        // Unknown total: indeterminate, bytes so far only.
+        assert_eq!(rows[1].progress(), None);
+        assert_eq!(rows[1].status_text(), "117 KB downloaded");
+        // Done shows the size; error and canceled show the state word.
+        assert_eq!(rows[0].status_text(), "822 KB");
+        assert_eq!(rows[3].status_text(), "Download failed");
+        let canceled = DownloadRow { state: "canceled".into(), ..rows[3].clone() };
+        assert_eq!(canceled.status_text(), "Canceled");
+        // A row built from a stored record takes its name from the path,
+        // falling back to the URL leaf while no file exists yet.
+        let stored = crate::pages::Download {
+            state: "done".into(),
+            url: "https://a.test/dir/report.pdf".into(),
+            path: "/tmp/report.pdf".into(),
+            received: 10,
+            total: Some(10),
+        };
+        assert_eq!(DownloadRow::from(&stored).name, "report.pdf");
+        let pending = crate::pages::Download { path: String::new(), ..stored };
+        assert_eq!(DownloadRow::from(&pending).name, "report.pdf");
+        // Action sets follow the state alone.
+        assert_eq!(download_actions(&rows[2]), [DownloadAction::Cancel].as_slice());
+        assert_eq!(download_actions(&rows[0]), [DownloadAction::Open, DownloadAction::Remove].as_slice());
+        assert_eq!(download_actions(&rows[3]), [DownloadAction::Retry, DownloadAction::Remove].as_slice());
+    }
+
+    #[test]
+    fn downloads_bubble_hit_parity() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1280.0, 800.0, false);
+        state.tabs = plain_tabs(1);
+        state.downloads = sample_downloads();
+        // Without downloads the toolbar has no downloads slot.
+        let empty = test_state(&fonts, 1280.0, 800.0, false);
+        assert_eq!(state_tools(&empty).downloads.w, 0.0);
+        let tools = state_tools(&state);
+        assert!(tools.downloads.w > 0.0);
+        // The slot pushes extensions left and shrinks the omnibox by
+        // exactly one button plus gap; the classic layout is untouched.
+        let classic = toolbar(1280.0, 1.0, true, false);
+        assert_eq!(tools.extensions.x, classic.extensions.x);
+        assert_eq!(classic.address.w - tools.address.w, BTN + TOOLBAR_GAP);
+        assert_eq!(hit(&state, tools.downloads.x + 2.0, tools.downloads.y + 2.0), Hit::Downloads);
+        // Display order is newest first; hits carry absolute indices.
+        assert_eq!(download_display(&state), vec![3, 2, 1, 0]);
+        state.downloads_open = true;
+        let rect = downloads_rect(&state);
+        let row0 = download_row_rect(&state, 0);
+        assert_eq!(row0.y, rect.y + dip(DOWNLOADS_HEADER_H));
+        // First row is the errored download (index 3): Retry, then Remove.
+        let cells = download_action_rects(&state, 0, &state.downloads[3]);
+        assert_eq!(cells.len(), 2);
+        assert_eq!(hit(&state, cells[0].1.x + 2.0, cells[0].1.y + 2.0), Hit::DownloadRetry(3));
+        assert_eq!(hit(&state, cells[1].1.x + 2.0, cells[1].1.y + 2.0), Hit::DownloadRemove(3));
+        // Second row (index 2, progressing): Cancel only.
+        let cells = download_action_rects(&state, 1, &state.downloads[2]);
+        assert_eq!(hit(&state, cells[0].1.x + 2.0, cells[0].1.y + 2.0), Hit::DownloadCancel(2));
+        // Row body and footer.
+        assert_eq!(hit(&state, row0.x + 30.0, row0.y + 10.0), Hit::Panel);
+        let footer = downloads_footer_rect(&state);
+        assert_eq!(hit(&state, footer.x + 30.0, footer.y + 10.0), Hit::DownloadsAll);
+        // Outside the bubble the press falls through to the page.
+        assert_eq!(hit(&state, 40.0, 500.0), Hit::Content);
+    }
+
+    #[test]
+    fn bookmark_editor_model_and_hits() {
+        // Prefill: the page title, caret at the end; an empty folder
+        // label falls back to the bar, as the store models it.
+        let mut editor = BookmarkEditor::new("https://a.test", "A Page", "", true);
+        assert_eq!(editor.name, "A Page");
+        assert_eq!(editor.cursor, 6);
+        assert_eq!(editor.folder, "Bookmarks bar");
+        assert_eq!(editor.title(), "Bookmark added");
+        editor.backspace();
+        assert_eq!(editor.name, "A Pag");
+        editor.insert('e');
+        editor.insert('!');
+        assert_eq!(editor.name, "A Page!");
+        editor.move_cursor(-100);
+        assert_eq!(editor.cursor, 0);
+        editor.backspace();
+        assert_eq!(editor.name, "A Page!");
+        // Done with a cleared field stores the URL as the label.
+        let mut cleared = BookmarkEditor::new("https://a.test", "", "Bar", false);
+        assert_eq!(cleared.title(), "Edit bookmark");
+        assert_eq!(cleared.applied_title(), "https://a.test");
+        cleared.name = "  Notes  ".into();
+        assert_eq!(cleared.applied_title(), "Notes");
+
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1280.0, 800.0, false);
+        state.tabs = plain_tabs(1);
+        state.bookmark_editor = Some(BookmarkEditor::new("https://a.test", "A Page", "Bar", true));
+        let (remove, done) = bookmark_editor_buttons(&state);
+        assert_eq!(hit(&state, remove.x + 2.0, remove.y + 2.0), Hit::BookmarkRemove);
+        assert_eq!(hit(&state, done.x + 2.0, done.y + 2.0), Hit::BookmarkDone);
+        let field = bookmark_editor_field(&state);
+        assert_eq!(hit(&state, field.x + 4.0, field.y + 4.0), Hit::Panel);
+        // The star stays live as the toggle while the editor is open.
+        let tools = state_tools(&state);
+        assert_eq!(hit(&state, tools.star.x + 2.0, tools.star.y + 2.0), Hit::Star);
+    }
+
+    #[test]
+    fn zoom_bubble_hits_and_percent() {
+        assert_eq!(zoom_percent(1.0), "100%");
+        assert_eq!(zoom_percent(1.25), "125%");
+        assert_eq!(zoom_percent(0.8), "80%");
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1280.0, 800.0, false);
+        state.tabs = plain_tabs(1);
+        state.zoom_bubble = Some(1.5);
+        let cells = zoom_bubble_cells(&state);
+        assert_eq!(hit(&state, cells[0].x + 2.0, cells[0].y + 2.0), Hit::Zoom(-1));
+        assert_eq!(hit(&state, cells[1].x + 2.0, cells[1].y + 2.0), Hit::Zoom(1));
+        assert_eq!(hit(&state, cells[2].x + 2.0, cells[2].y + 2.0), Hit::Zoom(0));
+        // The percent label between the steppers is inert card.
+        let mid = (cells[0].right() + cells[1].x) / 2.0;
+        assert_eq!(hit(&state, mid, cells[0].y + 2.0), Hit::Panel);
+    }
+
+    #[test]
+    fn clear_data_model_and_dialog_hits() {
+        let mut clear = ClearData::new();
+        assert_eq!(clear.range, 0);
+        assert!(clear.any_selected());
+        assert_eq!(
+            clear.spec(),
+            "mithu://do?op=clear-data&range=hour&types=history,downloads,site&back=mithu://settings/privacy"
+        );
+        clear.range = 4;
+        clear.toggle(1);
+        assert!(!clear.selected(1));
+        assert_eq!(
+            clear.spec(),
+            "mithu://do?op=clear-data&range=all&types=history,site&back=mithu://settings/privacy"
+        );
+
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1280.0, 800.0, false);
+        state.tabs = plain_tabs(1);
+        state.clear_data = Some(ClearData::new());
+        let rect = clear_data_rect(&state);
+        let range2 = clear_range_rect(rect, 2);
+        assert_eq!(hit(&state, range2.x + 10.0, range2.y + 5.0), Hit::ClearRange(2));
+        let type1 = clear_type_rect(rect, 1);
+        assert_eq!(hit(&state, type1.x + 10.0, type1.y + 5.0), Hit::ClearToggle(1));
+        let (cancel, confirm) = clear_button_rects(rect);
+        assert_eq!(hit(&state, cancel.x + 2.0, cancel.y + 2.0), Hit::ClearCancel);
+        assert_eq!(hit(&state, confirm.x + 2.0, confirm.y + 2.0), Hit::ClearConfirm);
+        // With nothing selected the confirm cell is inert card.
+        let mut none = ClearData::new();
+        none.toggle(0);
+        none.toggle(1);
+        none.toggle(2);
+        state.clear_data = Some(none);
+        assert_eq!(hit(&state, confirm.x + 2.0, confirm.y + 2.0), Hit::Panel);
+        // The dialog is modal: presses anywhere else are swallowed.
+        assert_eq!(hit(&state, 4.0, 4.0), Hit::Panel);
+        assert_eq!(hit(&state, 640.0, 790.0), Hit::Panel);
+    }
+
+    #[test]
+    fn new_surfaces_paint_without_panicking() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1280.0, 800.0, false);
+        state.tabs = plain_tabs(1);
+        let (w, h) = (1280u32, 800u32);
+        let mut pixels = vec![0u32; (w * h) as usize];
+        state.downloads = sample_downloads();
+        state.downloads_open = true;
+        paint(&mut pixels, w, h, &state);
+        state.bookmark_editor = Some(BookmarkEditor::new("https://a.test", "A Page", "Bar", true));
+        paint(&mut pixels, w, h, &state);
+        state.zoom_bubble = Some(0.8);
+        paint(&mut pixels, w, h, &state);
+        state.clear_data = Some(ClearData::new());
+        paint(&mut pixels, w, h, &state);
+        // The modal dialog covers the frame: its card centre is painted.
+        let rect = clear_data_rect(&state);
+        let cx = (rect.x + rect.w / 2.0) as u32;
+        let cy = (rect.y + 10.0) as u32;
+        assert_ne!(pixels[(cy * w + cx) as usize], 0);
     }
 }

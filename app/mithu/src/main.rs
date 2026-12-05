@@ -663,6 +663,12 @@ fn on_key(session: &mut Session, event: winit::event::KeyEvent) -> Vec<UiAction>
         Key::Named(NamedKey::Enter) if session.browser.find_focused => session.browser.find_next(),
         Key::Named(NamedKey::Enter) if focused => session.browser.submit_omnibox(),
         Key::Named(NamedKey::Enter) if session.browser.field_focused() => session.browser.submit_field(),
+        Key::Named(NamedKey::Escape) if session.browser.clear_data_open() => {
+            session.browser.cancel_clear_data()
+        }
+        Key::Named(NamedKey::Escape) if session.browser.bookmark_editor_open() => {
+            session.browser.close_bookmark_editor()
+        }
         Key::Named(NamedKey::Escape) if session.browser.page_info_is_open() => {
             session.browser.close_page_info()
         }
@@ -678,6 +684,12 @@ fn on_key(session: &mut Session, event: winit::event::KeyEvent) -> Vec<UiAction>
         Key::Named(NamedKey::ArrowLeft) if focused && !alt => session.browser.move_cursor(-1),
         Key::Named(NamedKey::ArrowRight) if focused && !alt => session.browser.move_cursor(1),
         Key::Named(NamedKey::End) if focused => session.browser.accept_completion(),
+        Key::Named(NamedKey::ArrowLeft) if session.browser.field_focused() => {
+            session.browser.field_cursor(-1)
+        }
+        Key::Named(NamedKey::ArrowRight) if session.browser.field_focused() => {
+            session.browser.field_cursor(1)
+        }
         Key::Named(NamedKey::ArrowLeft) if alt => session.browser.back(),
         Key::Named(NamedKey::ArrowRight) if alt => session.browser.forward(),
         Key::Named(NamedKey::ArrowDown) if !focused => session.browser.scroll_by(64.0),
@@ -690,9 +702,7 @@ fn on_key(session: &mut Session, event: winit::event::KeyEvent) -> Vec<UiAction>
         Key::Named(NamedKey::Tab) if ctrl => session.browser.next_tab(),
         Key::Named(NamedKey::F5) => session.browser.reload(),
         Key::Named(NamedKey::F11) => actions.push(UiAction::Fullscreen),
-        Key::Named(NamedKey::Delete) if ctrl && shift => {
-            session.browser.navigate("mithu://settings/privacy")
-        }
+        Key::Named(NamedKey::Delete) if ctrl && shift => session.browser.open_clear_data(),
         Key::Character(text)
             if ctrl
                 && !shift
