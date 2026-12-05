@@ -25,6 +25,27 @@ struct Scene {
     group: bool,
     /// Page-info popup open under the omnibox.
     page_info: bool,
+    /// Focused omnibox with the rich suggestion dropdown open.
+    rich: bool,
+    /// Focused omnibox showing an inline autocomplete suffix.
+    autocomplete: bool,
+}
+
+/// The host matches for the typed text "git" in the dropdown scenes:
+/// a bookmark and history rows, one of them without a title.
+fn rich_matches() -> Vec<chrome::Suggestion> {
+    vec![
+        chrome::Suggestion::bookmark(
+            "GitHub - foisalislambd/mithu: A Rust browser".into(),
+            "https://github.com/foisalislambd/mithu".into(),
+        ),
+        chrome::Suggestion::history(
+            "Git - Wikipedia".into(),
+            "https://en.wikipedia.org/wiki/Git".into(),
+        ),
+        chrome::Suggestion::history(String::new(), "https://git-scm.com/docs".into()),
+        chrome::Suggestion::history("GitHub Docs".into(), "https://docs.github.com/en".into()),
+    ]
 }
 
 fn main() {
@@ -45,6 +66,8 @@ fn main() {
         ntp: false,
         group: false,
         page_info: false,
+        rich: false,
+        autocomplete: false,
     };
     let scenes = [
         Scene { ..base },
@@ -65,6 +88,8 @@ fn main() {
         Scene { name: "light-group-permission", omnibox: "https://example.com/notes", ntp: false, group: true, ..base },
         Scene { name: "light-page-info", page_info: true, ..base },
         Scene { name: "light-page-info-http", omnibox: "http://neverssl.com/", secure: Secure::Http, page_info: true, ..base },
+        Scene { name: "light-suggestions", focused: true, omnibox: "git", rich: true, ..base },
+        Scene { name: "light-autocomplete", focused: true, omnibox: "git", autocomplete: true, ..base },
     ];
     for scene in scenes {
         let s = scene.scale;
@@ -84,6 +109,27 @@ fn main() {
             tabs[1].group_name = "Work".into();
         }
         let menu_labels: Vec<String> = mithu_ui::menus::labels(&mithu_ui::menus::app_menu(), 100);
+        // The dropdown scenes run the real suggestion pipeline: the
+        // builder adds the search row for the query "git", and the
+        // autocomplete scene takes its suffix from the model.
+        let (suggestions, completion) = if scene.rich {
+            (
+                chrome::build_suggestions("git", rich_matches()),
+                String::new(),
+            )
+        } else if scene.autocomplete {
+            let rows = chrome::build_suggestions(
+                "git",
+                vec![chrome::Suggestion::history(
+                    "GitHub - foisalislambd/mithu: A Rust browser".into(),
+                    "https://github.com/foisalislambd/mithu".into(),
+                )],
+            );
+            let suffix = chrome::completion_suffix("git", &rows).unwrap_or_default();
+            (rows, suffix)
+        } else {
+            (Vec::new(), String::new())
+        };
         let state = State {
             width: w,
             height: h,
@@ -117,8 +163,9 @@ fn main() {
             profile: false,
             page_info: scene.page_info,
             tab_drag: None,
-            suggestions: Vec::new(),
+            suggestions,
             suggestion: None,
+            completion,
             find_open: false,
             find_query: String::new(),
             find_count: (0, 0),
@@ -130,7 +177,19 @@ fn main() {
             permission_prompt: if scene.group { "example.com wants to use your camera" } else { "" },
         };
         let full = scene.ntp || scene.group;
-        let (pw, ph) = (w as u32, if full { 800.0 * s } else if scene.menu { 720.0 * s } else { h } as u32);
+        let dropdown = scene.rich || scene.autocomplete;
+        let (pw, ph) = (
+            w as u32,
+            if full {
+                800.0 * s
+            } else if scene.menu {
+                720.0 * s
+            } else if dropdown {
+                420.0 * s
+            } else {
+                h
+            } as u32,
+        );
         let state = State { height: ph as f32, ..state };
         let page = if scene.dark { 0x202124 } else { 0xffffff };
         let mut pixels = vec![page; (pw * ph) as usize];

@@ -593,7 +593,12 @@ impl Model {
         self.tabs.iter_mut().find(|tab| tab.id == id)
     }
 
-    fn suggestions(&self) -> Vec<String> {
+    /// The host's raw matches for the omnibox text, in the order they
+    /// have always been produced: bookmarks first, then history
+    /// most-recent-first, deduplicated by URL. The history half reads
+    /// `prefs.history` — where `remember` records every visit — because
+    /// it carries the page titles the richer rows need.
+    fn suggestions(&self) -> Vec<chrome::Suggestion> {
         if !self.omnibox_focused {
             return Vec::new();
         }
@@ -601,24 +606,43 @@ impl Model {
         if needle.is_empty() {
             return Vec::new();
         }
-        let mut out = Vec::new();
+        let mut out: Vec<chrome::Suggestion> = Vec::new();
         for (title, url) in &self.bookmarks {
             if title.to_ascii_lowercase().contains(&needle)
                 || url.to_ascii_lowercase().contains(&needle)
             {
-                out.push(url.clone());
+                out.push(chrome::Suggestion::bookmark(title.clone(), url.clone()));
             }
         }
-        for url in self.visits.iter().rev() {
-            if url.to_ascii_lowercase().contains(&needle) && !out.contains(url) {
-                out.push(url.clone());
-            }
+        for visit in self.prefs.history.iter().rev() {
             if out.len() >= 6 {
                 break;
             }
+            if (visit.url.to_ascii_lowercase().contains(&needle)
+                || visit.title.to_ascii_lowercase().contains(&needle))
+                && !out.iter().any(|row| row.url == visit.url)
+            {
+                // `remember` stores the URL itself as the title when the
+                // page had none; that is not a title, so the row stays
+                // single-line instead of repeating the URL.
+                let title = if visit.title == visit.url {
+                    String::new()
+                } else {
+                    visit.title.clone()
+                };
+                out.push(chrome::Suggestion::history(title, visit.url.clone()));
+            }
         }
-        out.truncate(6);
         out
+    }
+
+    /// The dropdown rows for the current omnibox text: the raw matches
+    /// shaped by the frame model (search row, cap).
+    fn suggestion_list(&self) -> Vec<chrome::Suggestion> {
+        if !self.omnibox_focused {
+            return Vec::new();
+        }
+        chrome::build_suggestions(&self.omnibox, self.suggestions())
     }
 }
 
@@ -1375,7 +1399,11 @@ impl App {
                 }
             }
             Hit::Suggestion(index) => {
-                let url = self.model().suggestions().get(index).cloned();
+                let url = self
+                    .model()
+                    .suggestion_list()
+                    .get(index)
+                    .map(|row| row.url.clone());
                 if let Some(url) = url {
                     self.load_in_active(&url);
                 }
@@ -1865,6 +1893,8 @@ impl App {
         if !model.omnibox_focused {
             return;
         }
+        // An edit makes the typed input the pending action again.
+        model.suggestion = None;
         if model.select_all {
             model.omnibox.clear();
             model.cursor = 0;
@@ -1940,21 +1970,32 @@ impl App {
             let model = self.model();
             if model.find_focused {
                 (true, model.find_query.clone(), String::new())
-            } else if let Some(index) = model.suggestion {
-                let url = model
-                    .suggestions()
-                    .get(index)
-                    .cloned()
-                    .unwrap_or_else(|| model.omnibox.clone());
-                (false, String::new(), url)
             } else {
-                (false, String::new(), model.omnibox.clone())
+                // Enter submits the explicit selection when there is
+                // one, and the typed input (with any inline completion
+                // accepted) otherwise — never the first row by default.
+                let rows = model.suggestion_list();
+                let completion = if model.suggestion.is_none()
+                    && model.cursor == model.omnibox.chars().count()
+                {
+                    chrome::completion_suffix(&model.omnibox, &rows)
+                } else {
+                    None
+                };
+                let text = chrome::submit_text(
+                    &model.omnibox,
+                    &rows,
+                    model.suggestion,
+                    completion.as_deref(),
+                );
+                (false, String::new(), text)
             }
         };
         if find {
             self.find_next();
             return;
         }
+        self.model().suggestion = None;
         self.load_in_active(&text);
     }
 
@@ -2062,14 +2103,34 @@ impl App {
         } else {
             Secure::Internal
         };
+        let suggestions = model.suggestion_list();
+        // While a row is explicitly selected the field previews its URL
+        // (the typed input stays in `model.omnibox` underneath and comes
+        // back when the selection clears); otherwise the field shows the
+        // typed input plus any inline completion.
+        let (omnibox, cursor, completion) = if model.omnibox_focused {
+            match model.suggestion.and_then(|index| suggestions.get(index)) {
+                Some(row) => (row.url.clone(), row.url.chars().count(), String::new()),
+                None => {
+                    let completion = if model.cursor == model.omnibox.chars().count() {
+                        chrome::completion_suffix(&model.omnibox, &suggestions).unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    (model.omnibox.clone(), model.cursor, completion)
+                }
+            }
+        } else {
+            (model.omnibox.clone(), model.cursor, String::new())
+        };
         chrome::State {
             width: self.config.width,
             height: self.config.height,
             tabs,
             active: model.active,
-            omnibox: model.omnibox.clone(),
+            omnibox,
             omnibox_focused: model.omnibox_focused,
-            cursor: model.cursor,
+            cursor,
             secure,
             bookmarked: model
                 .bookmarks
@@ -2111,8 +2172,9 @@ impl App {
             page_info: model.page_info,
             tab_drag: model.tab_drag,
             find_count: model.find_count,
-            suggestions: model.suggestions(),
+            suggestions,
             suggestion: model.suggestion,
+            completion,
             find_open: model.find_open,
             find_query: model.find_query.clone(),
             fonts: &self.fonts,
@@ -2512,29 +2574,52 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::ArrowLeft) if focused => {
                         let mut model = self.model();
                         model.select_all = false;
-                        model.cursor = model.cursor.saturating_sub(1);
+                        // A previewed selection is restored to the typed
+                        // input before the caret moves in it.
+                        if model.suggestion.take().is_some() {
+                            model.cursor = model.omnibox.chars().count();
+                        } else {
+                            model.cursor = model.cursor.saturating_sub(1);
+                        }
                     }
                     Key::Named(NamedKey::ArrowRight) if focused => {
                         let mut model = self.model();
                         model.select_all = false;
-                        let len = model.omnibox.chars().count();
-                        model.cursor = (model.cursor + 1).min(len);
+                        if model.suggestion.take().is_some() {
+                            model.cursor = model.omnibox.chars().count();
+                        } else if model.cursor == model.omnibox.chars().count() {
+                            // Right at the end accepts the inline completion.
+                            let rows = model.suggestion_list();
+                            if let Some(suffix) = chrome::completion_suffix(&model.omnibox, &rows) {
+                                model.omnibox.push_str(&suffix);
+                                model.cursor = model.omnibox.chars().count();
+                            }
+                        } else {
+                            model.cursor += 1;
+                        }
                     }
                     Key::Named(NamedKey::ArrowDown) if focused => {
                         let mut model = self.model();
-                        let count = model.suggestions().len();
-                        if count > 0 {
-                            let next = model
-                                .suggestion
-                                .map(|i| (i + 1).min(count - 1))
-                                .unwrap_or(0);
-                            model.suggestion = Some(next);
-                        }
+                        let count = model.suggestion_list().len();
+                        model.suggestion = chrome::cycle_selection(model.suggestion, count, 1);
                     }
                     Key::Named(NamedKey::ArrowUp) if focused => {
                         let mut model = self.model();
-                        if let Some(current) = model.suggestion {
-                            model.suggestion = Some(current.saturating_sub(1));
+                        let count = model.suggestion_list().len();
+                        model.suggestion = chrome::cycle_selection(model.suggestion, count, -1);
+                    }
+                    Key::Named(NamedKey::End) if focused => {
+                        // Restore any preview, go to the end of the input,
+                        // and accept the inline completion offered there.
+                        let mut model = self.model();
+                        model.select_all = false;
+                        model.cursor = model.omnibox.chars().count();
+                        if model.suggestion.take().is_none() {
+                            let rows = model.suggestion_list();
+                            if let Some(suffix) = chrome::completion_suffix(&model.omnibox, &rows) {
+                                model.omnibox.push_str(&suffix);
+                                model.cursor = model.omnibox.chars().count();
+                            }
                         }
                     }
                     Key::Named(NamedKey::F5) => self.reload_or_stop(),
