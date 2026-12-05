@@ -19,7 +19,7 @@ use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
-use mithu_text::{FontBook, Glyph, glyph_top};
+use mithu_text::FontBook;
 use servo::{
     Code, DevicePoint, EventLoopWaker, ImeEvent, InputEvent, Key, KeyState, KeyboardEvent,
     LoadStatus, Location, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent,
@@ -31,9 +31,7 @@ use url::Url;
 
 use mithu_ui::chrome;
 pub use mithu_ui::chrome::PointerButton;
-pub use mithu_ui::{
-    ADDRESS, ADDRESS_BORDER, BOOKMARK_BAR_H, CAPTION_W, INK, MUTED, PAGE, TAB_H, TOOLBAR_H, rgb,
-};
+pub use mithu_ui::{BOOKMARK_BAR_H, CAPTION_W, PAGE, TAB_H, TOOLBAR_H, rgb};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameHit {
@@ -290,14 +288,6 @@ struct Bookmark {
     url: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Overlay {
-    History,
-    Downloads,
-    Settings,
-    NewTab,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MenuKind {
     App,
@@ -326,8 +316,6 @@ pub struct Browser {
     bookmarks: Vec<Bookmark>,
     bookmarks_open: bool,
     visits: Vec<String>,
-    downloads: Vec<String>,
-    overlay: Option<Overlay>,
     menu: Option<MenuKind>,
     submenu: Option<mithu_ui::menus::MenuId>,
     quit: bool,
@@ -527,8 +515,6 @@ impl Browser {
             bookmarks: Vec::new(),
             bookmarks_open: true,
             visits: Vec::new(),
-            downloads: Vec::new(),
-            overlay: None,
             menu: None,
             submenu: None,
             quit: false,
@@ -637,9 +623,6 @@ impl Browser {
     }
 
     pub fn load_settled(&self) -> bool {
-        if self.overlay.is_some() {
-            return true;
-        }
         let done = matches!(
             self.tabs.get(self.active).map(|tab| tab.status),
             Some(LoadStatus::Complete | LoadStatus::Stopped)
@@ -696,22 +679,29 @@ impl Browser {
 
     pub fn navigate(&mut self, input: &str) {
         let trimmed = input.trim();
-        if trimmed.starts_with("mithu:") || (trimmed.starts_with("about:") && trimmed != "about:blank") {
+        if trimmed.starts_with("mithu:") || trimmed.starts_with("about:") {
             self.menu = None;
             self.omnibox_focused = false;
-            self.open_shared_page(trimmed);
+            // `about:blank` is the new tab page. The HTML document is
+            // the one new-tab surface in both editions; the frame no
+            // longer paints a logo over an empty webview for it.
+            let spec = if trimmed == "about:blank" {
+                "mithu://newtab"
+            } else {
+                trimmed
+            };
+            self.open_shared_page(spec);
             return;
         }
         let url = parse_location(input);
         self.menu = None;
         self.omnibox_focused = false;
-        if let Some(overlay) = overlay_for(&url) {
-            self.overlay = Some(overlay);
-            self.omnibox = url.to_string();
-            self.bump();
+        if url.scheme() == "about" {
+            // parse_location maps empty or unparseable input to
+            // about:blank, which is the new tab page here.
+            self.open_shared_page("mithu://newtab");
             return;
         }
-        self.overlay = None;
         self.frame.store(false, Ordering::SeqCst);
         self.painted.store(false, Ordering::SeqCst);
         self.page_dirty = true;
@@ -747,11 +737,6 @@ impl Browser {
     }
 
     pub fn back(&mut self) {
-        if self.overlay.take().is_some() {
-            self.sync_active();
-            self.bump();
-            return;
-        }
         if self.tabs[self.active].webview.can_go_back() {
             self.pending_url = None;
             let _ = self.tabs[self.active].webview.go_back(1);
@@ -768,9 +753,6 @@ impl Browser {
     }
 
     pub fn reload(&mut self) {
-        if self.overlay.is_some() {
-            return;
-        }
         if let Some(tab) = self.tabs.get(self.active) {
             self.pending_url = Some(tab.url.clone());
         }
@@ -849,14 +831,6 @@ impl Browser {
         self.tab_search = false;
         self.page_info_open = false;
         self.active = index;
-        let keep_ntp = self.overlay == Some(Overlay::NewTab)
-            && self
-                .tabs
-                .get(index)
-                .is_some_and(|tab| tab.url.is_empty() || tab.url.starts_with("about:"));
-        if !keep_ntp {
-            self.overlay = None;
-        }
         self.resize_active();
         self.sync_active();
         self.ensure_active_tab_visible();
@@ -1539,12 +1513,10 @@ impl Browser {
             return;
         }
         if let Some((px, py)) = self.content_point(x, y) {
-            if self.overlay.is_none() {
-                let point = WebViewPoint::Device(DevicePoint::new(px, py));
-                self.tabs[self.active]
-                    .webview
-                    .notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(point)));
-            }
+            let point = WebViewPoint::Device(DevicePoint::new(px, py));
+            self.tabs[self.active]
+                .webview
+                .notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(point)));
         }
     }
 
@@ -1726,11 +1698,6 @@ impl Browser {
                     _ => self.zoom_reset(),
                 }
             }
-            Click::Theme => {
-                self.dark = !self.dark;
-                self.apply_theme();
-                self.bump();
-            }
             Click::Content => {
                 self.menu = None;
                 self.page_info_open = false;
@@ -1738,9 +1705,6 @@ impl Browser {
                 self.close_bookmark_editor();
                 self.omnibox_focused = false;
                 self.find_focused = false;
-                if self.overlay.is_some() {
-                    return;
-                }
                 if let Some((px, py)) = self.content_point(x, y) {
                     let point = WebViewPoint::Device(DevicePoint::new(px, py));
                     self.tabs[self.active].webview.set_focused(true);
@@ -1858,9 +1822,6 @@ impl Browser {
     /// jumping (see [`mithu_ui::scroll`]). Touchpad pixel deltas use
     /// [`Self::scroll_by`].
     pub fn scroll_animated(&mut self, dy: f32) {
-        if self.overlay.is_some() {
-            return;
-        }
         if !self.prefs.smooth_scroll {
             self.wheel(0.0, -f64::from(dy));
             return;
@@ -1896,9 +1857,6 @@ impl Browser {
             return;
         }
         self.note_interaction();
-        if self.overlay.is_some() {
-            return;
-        }
         let state = if pressed {
             KeyState::Down
         } else {
@@ -1990,11 +1948,7 @@ impl Browser {
         let w = width.round().max(1.0) as u32;
         let h = height.round().max(1.0) as u32;
         let mut pixels = vec![PAGE; (w as usize) * (h as usize)];
-        if self.overlay.is_none() {
-            self.blit_page(&mut pixels, w);
-        } else {
-            self.draw_overlay(&mut pixels, w, h);
-        }
+        self.blit_page(&mut pixels, w);
         self.draw_chrome(&mut pixels, w, h);
         pixels
     }
@@ -2013,20 +1967,16 @@ impl Browser {
         let count = (width as usize) * (height as usize);
         if self.chrome_dirty || self.chrome_pixels.len() != count {
             let mut pixels = vec![0u32; count];
-            if self.overlay.is_some() {
-                self.draw_overlay(&mut pixels, width, height);
-            }
             self.draw_chrome(&mut pixels, width, height);
             self.chrome_pixels = pixels;
             self.chrome_rgba = mithu_composite::chrome_rgba(&self.chrome_pixels);
             self.chrome_upload = true;
         }
         let top = self.content_top().round().max(0.0) as i32;
-        let blit_page = self.overlay.is_none()
-            && self
-                .tabs
-                .get(self.active)
-                .is_some_and(|tab| tab.has_frame && tab.discarded.is_none());
+        let blit_page = self
+            .tabs
+            .get(self.active)
+            .is_some_and(|tab| tab.has_frame && tab.discarded.is_none());
         let upload = self.chrome_upload;
         let mut compositor = self.compositor.take().expect("compositor");
         compositor.present(&self.chrome_rgba, width, height, top, blit_page, upload);
@@ -2417,24 +2367,13 @@ impl Browser {
             self.bump();
         }
         if !self.omnibox_focused {
-            if let Some(overlay) = self.overlay {
-                self.omnibox = match overlay {
-                    Overlay::History => "about:history".into(),
-                    Overlay::Downloads => "about:downloads".into(),
-                    Overlay::Settings => "about:settings".into(),
-                    Overlay::NewTab => "about:newtab".into(),
-                };
-            } else if let Some(tab) = self.tabs.get(self.active) {
+            if let Some(tab) = self.tabs.get(self.active) {
                 self.omnibox = tab.url.clone();
             }
         }
-        self.status = if self.overlay.is_some() {
-            self.location()
-        } else {
-            match self.tabs.get(self.active).map(|tab| tab.status) {
-                Some(LoadStatus::Started | LoadStatus::HeadParsed) => "Loading".into(),
-                _ => self.location(),
-            }
+        self.status = match self.tabs.get(self.active).map(|tab| tab.status) {
+            Some(LoadStatus::Started | LoadStatus::HeadParsed) => "Loading".into(),
+            _ => self.location(),
         };
         if self.load_settled() {
             self.pending_url = None;
@@ -2468,7 +2407,6 @@ impl Browser {
         let Some(document) = mithu_ui::pages::open(spec, &self.prefs, env!("MITHU_VERSION")) else {
             return;
         };
-        self.overlay = None;
         self.omnibox = document.url.clone();
         self.omnibox_focused = false;
         let url = write_page(&document);
@@ -2566,7 +2504,7 @@ impl Browser {
     }
 
     fn find_go(&mut self, back: bool) {
-        if self.find_query.is_empty() || self.overlay.is_some() {
+        if self.find_query.is_empty() {
             return;
         }
         // `window.find` reports only whether a match was found, and every
@@ -2584,9 +2522,6 @@ impl Browser {
 
     fn wheel(&mut self, dx: f64, dy: f64) {
         self.note_interaction();
-        if self.overlay.is_some() {
-            return;
-        }
         let (px, py) = self
             .content_point(self.pointer.0, self.pointer.1)
             .unwrap_or((0.0, 0.0));
@@ -2607,14 +2542,6 @@ impl Browser {
     }
 
     fn location(&self) -> String {
-        if let Some(overlay) = self.overlay {
-            return match overlay {
-                Overlay::History => "about:history".into(),
-                Overlay::Downloads => "about:downloads".into(),
-                Overlay::Settings => "about:settings".into(),
-                Overlay::NewTab => "about:newtab".into(),
-            };
-        }
         self.tabs
             .get(self.active)
             .map(|tab| tab.url.clone())
@@ -2748,7 +2675,6 @@ impl Browser {
                 self.prefs.note_download(&url, &shown, "done");
                 self.prefs.note_download_progress(&url, received, total);
                 mithu_ui::pages::save(&mithu_ui::pages::path(), &self.prefs);
-                self.downloads.push(shown.clone());
                 self.status = format!("Saved {shown}");
             }
             Err(error) => {
@@ -2910,7 +2836,6 @@ impl Browser {
                 self.prefs.note_download(url, &shown, "done");
                 self.prefs.note_download_progress(url, received, total);
                 mithu_ui::pages::save(&mithu_ui::pages::path(), &self.prefs);
-                self.downloads.push(shown.clone());
                 self.status = format!("Saved {shown}");
             }
             Err(error) => {
@@ -3226,66 +3151,6 @@ impl Browser {
         self.page_dirty = false;
     }
 
-    fn draw_overlay(&self, pixels: &mut [u32], width: u32, height: u32) {
-        let top = self.content_top();
-        fill_rect(
-            pixels,
-            width,
-            height,
-            0.0,
-            top,
-            self.viewport_w,
-            self.viewport_h - top,
-            PAGE,
-        );
-        let mut y = top + 36.0;
-        match self.overlay {
-            Some(Overlay::History) => {
-                self.draw_text(pixels, width, height, 24.0, y, 22.0, INK, "History");
-                y += 36.0;
-                if self.visits.is_empty() {
-                    self.draw_text(pixels, width, height, 24.0, y, 16.0, MUTED, "No pages yet.");
-                }
-                for url in self.visits.iter().rev().take(12) {
-                    self.draw_text(pixels, width, height, 24.0, y, 15.0, INK, url);
-                    y += 24.0;
-                }
-            }
-            Some(Overlay::Downloads) => {
-                self.draw_text(pixels, width, height, 24.0, y, 22.0, INK, "Downloads");
-                y += 36.0;
-                self.draw_text(
-                    pixels,
-                    width,
-                    height,
-                    24.0,
-                    y,
-                    15.0,
-                    MUTED,
-                    "Saved pages are listed below. A site download still needs the page's own save.",
-                );
-                y += 28.0;
-                for item in &self.downloads {
-                    self.draw_text(pixels, width, height, 24.0, y, 15.0, INK, item);
-                    y += 24.0;
-                }
-            }
-            Some(Overlay::NewTab) | None => {}
-            Some(Overlay::Settings) => {
-                self.draw_text(pixels, width, height, 24.0, y, 22.0, INK, "Settings");
-                y += 40.0;
-                let label = if self.dark {
-                    "Theme: dark. Click to use light."
-                } else {
-                    "Theme: light. Click to use dark."
-                };
-                fill_rect(pixels, width, height, 24.0, y, 360.0, 36.0, ADDRESS);
-                stroke_rect(pixels, width, height, 24.0, y, 360.0, 36.0, ADDRESS_BORDER);
-                self.draw_text(pixels, width, height, 36.0, y + 24.0, 15.0, INK, label);
-            }
-        }
-    }
-
     fn draw_chrome(&self, pixels: &mut [u32], width: u32, height: u32) {
         let state = self.chrome_state();
         chrome::paint(pixels, width, height, &state);
@@ -3319,11 +3184,10 @@ impl Browser {
             chrome::Secure::Internal
         };
         let location = self.location();
-        let loading = self.overlay.is_none()
-            && matches!(
-                self.tabs.get(self.active).map(|tab| tab.status),
-                Some(LoadStatus::Started | LoadStatus::HeadParsed)
-            );
+        let loading = matches!(
+            self.tabs.get(self.active).map(|tab| tab.status),
+            Some(LoadStatus::Started | LoadStatus::HeadParsed)
+        );
         let progress = match self.tabs.get(self.active).map(|tab| tab.status) {
             Some(LoadStatus::Started) => 0.35,
             Some(LoadStatus::HeadParsed) => 0.7,
@@ -3389,7 +3253,6 @@ impl Browser {
             link_status: self.link_status.clone(),
             pointer: self.pointer,
             pressed: self.pressed,
-            ntp: self.overlay == Some(Overlay::NewTab),
             menu,
             menu_labels: mithu_ui::menus::labels(&rows, zoom),
             submenu_at,
@@ -3429,29 +3292,6 @@ impl Browser {
             show_home: self.prefs.show_home,
             group_editor: self.group_editor,
             permission_prompt: &self.permission_prompt,
-        }
-    }
-
-    fn draw_text(
-        &self,
-        pixels: &mut [u32],
-        width: u32,
-        height: u32,
-        x: f32,
-        baseline: f32,
-        size: f32,
-        color: u32,
-        text: &str,
-    ) {
-        let glyphs = self.fonts.shape(text, size, false, false, "");
-        let mut pen = x;
-        let max_x = self.viewport_w - 8.0;
-        for glyph in glyphs {
-            if pen > max_x {
-                break;
-            }
-            blit_glyph(pixels, width, height, pen, baseline, &glyph, color);
-            pen += glyph.advance;
         }
     }
 
@@ -3508,15 +3348,7 @@ impl Browser {
             chrome::Hit::FindNext => Click::FindNext,
             chrome::Hit::FindClose => Click::FindClose,
             chrome::Hit::Panel => Click::Panel,
-            chrome::Hit::Content => {
-                if let Some(Overlay::Settings) = self.overlay {
-                    let top = self.content_top() + 76.0;
-                    if x >= 24.0 && x <= 384.0 && y >= top && y <= top + 36.0 {
-                        return Click::Theme;
-                    }
-                }
-                Click::Content
-            }
+            chrome::Hit::Content => Click::Content,
             chrome::Hit::None => Click::None,
         }
     }
@@ -3565,7 +3397,6 @@ enum Click {
     SubmenuItem(usize),
     Zoom(i8),
     TabScroll(i8),
-    Theme,
     Content,
     None,
 }
@@ -3691,19 +3522,6 @@ fn parse_location(input: &str) -> Url {
     mithu_ui::parse_location(input)
 }
 
-fn overlay_for(url: &Url) -> Option<Overlay> {
-    if url.scheme() != "about" {
-        return None;
-    }
-    match url.path() {
-        "history" => Some(Overlay::History),
-        "downloads" => Some(Overlay::Downloads),
-        "settings" => Some(Overlay::Settings),
-        "newtab" | "blank" | "mithu" | "home" => Some(Overlay::NewTab),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 fn caption_hit(width: f32, x: f32) -> Option<FrameHit> {
     if x >= width - CAPTION_W {
@@ -3772,91 +3590,6 @@ fn favicon_rgba(image: &servo::Image) -> (u32, u32, Vec<u8>) {
     (image.width, image.height, rgba)
 }
 
-fn blit_glyph(
-    pixels: &mut [u32],
-    width: u32,
-    height: u32,
-    pen: f32,
-    baseline: f32,
-    glyph: &Glyph,
-    color: u32,
-) {
-    let left = (pen + glyph.x_offset).round() as i32 + glyph.xmin;
-    let top = glyph_top(baseline, glyph);
-    for row in 0..glyph.height {
-        for col in 0..glyph.width {
-            let alpha = glyph.coverage[row * glyph.width + col];
-            if alpha == 0 {
-                continue;
-            }
-            blend(
-                pixels,
-                width,
-                height,
-                left + col as i32,
-                top + row as i32,
-                color,
-                alpha,
-            );
-        }
-    }
-}
-
-fn fill_rect(
-    pixels: &mut [u32],
-    width: u32,
-    height: u32,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    color: u32,
-) {
-    let x0 = x.round().max(0.0) as u32;
-    let y0 = y.round().max(0.0) as u32;
-    let x1 = (x + w).round().clamp(0.0, width as f32) as u32;
-    let y1 = (y + h).round().clamp(0.0, height as f32) as u32;
-    for row in y0..y1 {
-        for col in x0..x1 {
-            pixels[(row * width + col) as usize] = color;
-        }
-    }
-}
-
-fn stroke_rect(
-    pixels: &mut [u32],
-    width: u32,
-    height: u32,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    color: u32,
-) {
-    fill_rect(pixels, width, height, x, y, w, 1.0, color);
-    fill_rect(pixels, width, height, x, y + h - 1.0, w, 1.0, color);
-    fill_rect(pixels, width, height, x, y, 1.0, h, color);
-    fill_rect(pixels, width, height, x + w - 1.0, y, 1.0, h, color);
-}
-
-fn blend(pixels: &mut [u32], width: u32, height: u32, x: i32, y: i32, color: u32, alpha: u8) {
-    if x < 0 || y < 0 || x >= width as i32 || y >= height as i32 {
-        return;
-    }
-    let dest = &mut pixels[(y as u32 * width + x as u32) as usize];
-    let a = alpha as u32;
-    let inv = 255 - a;
-    let sr = (color >> 16) & 255;
-    let sg = (color >> 8) & 255;
-    let sb = color & 255;
-    let dr = (*dest >> 16) & 255;
-    let dg = (*dest >> 8) & 255;
-    let db = *dest & 255;
-    *dest = (((sr * a + dr * inv) / 255) << 16)
-        | (((sg * a + dg * inv) / 255) << 8)
-        | ((sb * a + db * inv) / 255);
-}
-
 impl Drop for Browser {
     fn drop(&mut self) {
         // Close every webview before Servo asks the constellation to exit.
@@ -3898,7 +3631,7 @@ impl Browser {
         if self.tabs.is_empty() {
             return;
         }
-        let focused = !self.omnibox_focused && !self.find_focused && self.overlay.is_none();
+        let focused = !self.omnibox_focused && !self.find_focused;
         let stamp = (self.active, self.tabs.len(), focused);
         if self.visibility_stamp == Some(stamp) {
             return;
@@ -3959,9 +3692,5 @@ mod tests {
         assert_eq!(url.as_str(), "https://example.com/");
         let search = parse_location("mithu browser");
         assert_eq!(search.domain(), Some("duckduckgo.com"));
-        assert_eq!(
-            overlay_for(&Url::parse("about:settings").unwrap()),
-            Some(Overlay::Settings)
-        );
     }
 }

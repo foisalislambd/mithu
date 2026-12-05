@@ -27,8 +27,9 @@ struct Scene {
     menu: bool,
     loading: bool,
     bookmarks: bool,
-    /// New Tab page overlay, full window height.
-    ntp: bool,
+    /// A lone New Tab tab at full window height. The page itself is
+    /// the webview's HTML document; the frame paints nothing there.
+    newtab: bool,
     /// Named tab group with its editor open and a permission prompt.
     group: bool,
     /// Page-info popup open under the omnibox.
@@ -89,7 +90,7 @@ fn main() {
         menu: false,
         loading: false,
         bookmarks: true,
-        ntp: false,
+        newtab: false,
         group: false,
         page_info: false,
         rich: false,
@@ -119,9 +120,9 @@ fn main() {
         Scene { name: "light-loading", loading: true, ..base },
         Scene { name: "light-2x", scale: 2.0, ..base },
         Scene { name: "light-nobookmarks", bookmarks: false, ..base },
-        Scene { name: "dark-newtab-page", dark: true, omnibox: "", secure: Secure::Internal, ntp: true, ..base },
-        Scene { name: "light-menu-newtab", omnibox: "", secure: Secure::Internal, menu: true, ntp: true, ..base },
-        Scene { name: "light-group-permission", omnibox: "https://example.com/notes", ntp: false, group: true, ..base },
+        Scene { name: "dark-newtab-page", dark: true, omnibox: "", secure: Secure::Internal, newtab: true, ..base },
+        Scene { name: "light-menu-newtab", omnibox: "", secure: Secure::Internal, menu: true, newtab: true, ..base },
+        Scene { name: "light-group-permission", omnibox: "https://example.com/notes", newtab: false, group: true, ..base },
         Scene { name: "light-page-info", page_info: true, ..base },
         Scene { name: "light-page-info-http", omnibox: "http://neverssl.com/", secure: Secure::Http, page_info: true, ..base },
         Scene { name: "light-suggestions", focused: true, omnibox: "git", rich: true, ..base },
@@ -143,7 +144,7 @@ fn main() {
             tab("GitHub - foisalislambd/mithu: A Rust browser", 0),
             tab("New Tab", 0),
         ];
-        if scene.ntp {
+        if scene.newtab {
             tabs = vec![tab("New Tab", 0)];
         }
         if scene.group {
@@ -219,7 +220,6 @@ fn main() {
             link_status: String::new(),
             pointer: (scene.pointer.0 * s, scene.pointer.1 * s),
             pressed: false,
-            ntp: scene.ntp,
             menu: if scene.menu { Some(Popup::App) } else { None },
             menu_labels,
             submenu_at: None,
@@ -286,7 +286,7 @@ fn main() {
             group_editor: scene.group,
             permission_prompt: if scene.group { "example.com wants to use your camera" } else { "" },
         };
-        let full = scene.ntp || scene.group;
+        let full = scene.newtab || scene.group;
         let dropdown = scene.rich || scene.autocomplete;
         let (pw, ph) = (
             w as u32,

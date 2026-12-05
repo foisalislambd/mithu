@@ -275,7 +275,6 @@ pub struct State<'a> {
     pub link_status: String,
     pub pointer: (f32, f32),
     pub pressed: bool,
-    pub ntp: bool,
     pub menu: Option<Popup>,
     pub menu_labels: Vec<String>,
     pub submenu_at: Option<usize>,
@@ -1116,9 +1115,6 @@ pub fn paint(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     tool_icon(pixels, width, height, state, tools.profile, Kind::Avatar, true);
     tool_icon(pixels, width, height, state, tools.menu, Kind::Menu, true);
 
-    if state.ntp {
-        paint_ntp(pixels, width, height, state);
-    }
     if state.find_open {
         paint_find(pixels, width, height, state);
     }
@@ -1945,7 +1941,6 @@ fn shallow<'a>(state: &State<'a>) -> State<'a> {
         link_status: String::new(),
         pointer: state.pointer,
         pressed: false,
-        ntp: false,
         menu: None,
         menu_labels: Vec::new(),
         submenu_at: None,
@@ -2399,16 +2394,6 @@ fn paint_bookmarks(pixels: &mut [u32], width: u32, height: u32, state: &State<'_
         let left = rect.x + dip(8.0) + icon + dip(BOOKMARK_IMAGE_LABEL);
         draw_text_fade(pixels, width, height, state.fonts, left, text_baseline(cy, UI_FONT), UI_FONT, p.text_secondary, title, left, rect.right() - dip(8.0), dip(12.0));
     }
-}
-
-fn paint_ntp(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
-    let top = content_chrome(state);
-    let bg = if state.dark { rgb(0x1F, 0x1F, 0x1F) } else { rgb(0xFF, 0xFF, 0xFF) };
-    fill_rect(pixels, width, height, 0.0, top, state.width, state.height - top, bg);
-    let size = dip(220.0).min(state.width * 0.46).max(1.0);
-    let cx = state.width / 2.0;
-    let y = top + dip(48.0);
-    crate::brand::blit(pixels, width, height, cx - size / 2.0, y, size, size, crate::brand::logo());
 }
 
 fn find_rect(state: &State<'_>) -> Rect {
@@ -3942,7 +3927,6 @@ mod tests {
                 link_status: String::new(),
                 pointer: (-1.0, -1.0),
                 pressed: false,
-                ntp: false,
                 menu: None,
                 menu_labels: Vec::new(),
                 submenu_at: None,

@@ -526,7 +526,6 @@ struct Model {
     find_open: bool,
     find_query: String,
     find_focused: bool,
-    ntp: bool,
     next_id: u64,
     pending_tabs: Vec<String>,
     load_started: Option<Instant>,
@@ -591,7 +590,6 @@ impl Model {
             find_open: false,
             find_query: String::new(),
             find_focused: false,
-            ntp: true,
             next_id: 1,
             pending_tabs: Vec::new(),
             load_started: None,
@@ -721,7 +719,6 @@ impl App {
     fn new(config: Config) -> Self {
         let mut model = Model::new();
         if config.url.is_some() {
-            model.ntp = false;
             model.settled = false;
         }
         Self {
@@ -781,7 +778,6 @@ impl App {
                 favicon: None,
             });
             model.active = model.tabs.len() - 1;
-            model.ntp = show_ntp;
             model.omnibox = if show_ntp {
                 "about:newtab".into()
             } else {
@@ -978,12 +974,11 @@ impl App {
     }
 
     fn apply_bounds(&mut self) {
-        let (active, ntp, top, width, height) = {
+        let (active, top, width, height) = {
             let model = self.model();
             let active = model.active().map(|tab| tab.id);
             (
                 active,
-                model.ntp,
                 chrome_top(model.bookmarks_open, self.scale),
                 self.config.width,
                 self.config.height,
@@ -998,7 +993,7 @@ impl App {
             size: WrySize::new(w, h).into(),
         };
         for tab in &mut self.tabs {
-            let show = Some(tab.id) == active && !ntp;
+            let show = Some(tab.id) == active;
             let next = Placement { show, x, y, w, h };
             if tab.placed == Some(next) {
                 continue;
@@ -1121,7 +1116,6 @@ impl App {
         if let Some(document) = mithu_ui::pages::open(trimmed, &prefs, env!("MITHU_VERSION")) {
             {
                 let mut model = self.model();
-                model.ntp = false;
                 model.omnibox = document.url.clone();
                 model.omnibox_focused = false;
                 // Wait for the scheme load to finish. Marking it done here
@@ -1151,7 +1145,6 @@ impl App {
         let spec = url.to_string();
         {
             let mut model = self.model();
-            model.ntp = false;
             model.omnibox = spec.clone();
             model.omnibox_focused = false;
             model.settled = false;
@@ -1217,9 +1210,6 @@ impl App {
     }
 
     fn go_back(&mut self) {
-        if self.model().ntp {
-            return;
-        }
         if let Some(webview) = self.active_webview() {
             let _ = webview.go_back();
         }
@@ -1326,7 +1316,6 @@ impl App {
                 model.active
             };
             let url = model.tabs[model.active].url.clone();
-            model.ntp = url.starts_with("about:newtab");
             model.omnibox = url;
         }
         self.apply_bounds();
@@ -1572,8 +1561,6 @@ impl App {
             model.page_info = false;
             model.context_link.clear();
             model.context_image.clear();
-            let ntp = model.tabs[index].url.starts_with("about:newtab");
-            model.ntp = ntp;
             model.omnibox = model.tabs[index].url.clone();
         }
         self.apply_bounds();
@@ -1689,10 +1676,6 @@ impl App {
             } else if index < model.active {
                 model.active -= 1;
             }
-            let ntp = model
-                .active()
-                .is_some_and(|tab| tab.url.starts_with("about:newtab"));
-            model.ntp = ntp;
             if let Some(tab) = model.active() {
                 model.omnibox = tab.url.clone();
             }
@@ -2444,7 +2427,7 @@ impl App {
             bookmarks_open: model.bookmarks_open,
             can_back: model.active().is_some_and(|tab| tab.can_back),
             can_forward: model.active().is_some_and(|tab| tab.can_forward),
-            loading: model.active().is_some_and(|tab| tab.loading) && !model.ntp,
+            loading: model.active().is_some_and(|tab| tab.loading),
             progress: if model.active().is_some_and(|tab| tab.loading) {
                 0.45
             } else {
@@ -2453,7 +2436,6 @@ impl App {
             link_status: model.link_status.clone(),
             pointer: model.pointer,
             pressed: model.pressed,
-            ntp: model.ntp,
             menu: model.menu,
             menu_labels: menu_labels(model),
             submenu_at: model.submenu.and_then(|id| {
@@ -3223,9 +3205,6 @@ fn on_load(shared: &Mutex<Model>, id: u64, event: PageLoadEvent, url: &str) {
     }
     if is_active && !focused {
         model.omnibox = url.to_string();
-        if !matches!(event, PageLoadEvent::Finished) {
-            model.ntp = false;
-        }
     }
     if matches!(event, PageLoadEvent::Started) && model.load_started.is_none() {
         model.load_started = Some(Instant::now());

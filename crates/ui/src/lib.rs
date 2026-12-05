@@ -217,7 +217,6 @@ mod tests {
             link_status: String::new(),
             pointer: (-1.0, -1.0),
             pressed: false,
-            ntp: true,
             menu: None,
             menu_labels: Vec::new(),
             submenu_at: None,
@@ -288,7 +287,6 @@ mod tests {
             link_status: String::new(),
             pointer: (-1.0, -1.0),
             pressed: false,
-            ntp: true,
             menu: None,
             menu_labels: Vec::new(),
             submenu_at: None,
@@ -322,13 +320,15 @@ mod tests {
         };
         let mut pixels = vec![0u32; 1280 * 800];
         chrome::paint(&mut pixels, 1280, 800, &state);
-        // The word "Mithu" is drawn just under the new-tab mark. A missing
-        // font fills that band with solid boxes, which have no light pixels
-        // inside the ink.
+        // The frame's new-tab surface used to be a painted logo page;
+        // the HTML document owns the content area now, so the new-tab
+        // text the frame itself draws is the tab's title in the strip.
+        // A missing font fills that band with solid boxes, which have
+        // no light pixels inside the ink.
         let mut dark = 0u32;
         let mut light_beside_dark = 0u32;
-        for y in 320..380 {
-            for x in 520..760 {
+        for y in 6..32 {
+            for x in 30..320 {
                 let pixel = pixels[(y * 1280 + x) as usize];
                 let dark_pixel = (pixel & 0xff) < 80;
                 if dark_pixel {
@@ -383,7 +383,6 @@ mod tests {
             link_status: "https://example.com/notes".into(),
             pointer: (180.0 * scale, 70.0 * scale),
             pressed: false,
-            ntp: true,
             menu: Some(chrome::Popup::App),
             menu_labels: menus::labels(&menus::app_menu(), 100),
             submenu_at: Some(5),
