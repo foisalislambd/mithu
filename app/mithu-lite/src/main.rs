@@ -509,6 +509,16 @@ struct Model {
     /// Deadline for the transient zoom bubble; `about_to_wait` drops
     /// it (with a generation bump) once it passes.
     zoom_until: Option<Instant>,
+    /// Recently closed tabs as (URL, title), most recent last, for
+    /// Ctrl+Shift+T and the tab menu's Reopen row. The Servo shell
+    /// keeps the same record (URLs only, uncapped); the title rides
+    /// along for a future recently-closed list.
+    closed_tabs: Vec<(String, String)>,
+    /// When the currently open popup began its entrance slide, and
+    /// the signature of the open-popup set it was computed from;
+    /// `about_to_wait` maintains both (see `popup_signature`).
+    popup_since: Option<Instant>,
+    popup_sig: u64,
     /// Potential or in-progress tab drag, mirrored into the frame state.
     tab_drag: Option<chrome::TabDrag>,
     /// Find result as (current, total): the total is counted in the page
@@ -581,6 +591,9 @@ impl Model {
             bookmark_editor: None,
             clear_data: None,
             zoom_until: None,
+            closed_tabs: Vec::new(),
+            popup_since: None,
+            popup_sig: 0,
             tab_drag: None,
             find_count: (0, 0),
             context_link: String::new(),
@@ -1476,24 +1489,7 @@ impl App {
             Hit::Zoom(kind) => {
                 self.model().menu = None;
                 self.model().submenu = None;
-                let next = match kind {
-                    -1 => (self.model().prefs.zoom / 1.1).clamp(0.5, 3.0),
-                    1 => (self.model().prefs.zoom * 1.1).clamp(0.5, 3.0),
-                    2 => {
-                        self.toggle_fullscreen();
-                        self.model().prefs.zoom
-                    }
-                    _ => 1.0,
-                };
-                // A real change raises the transient zoom bubble; the
-                // loop drops it when the deadline passes.
-                if next != self.model().prefs.zoom {
-                    self.model().zoom_until = Some(Instant::now() + Duration::from_secs(2));
-                }
-                self.model().prefs.zoom = next;
-                if let Some(webview) = self.active_webview() {
-                    let _ = webview.zoom(next as f64);
-                }
+                self.zoom_step(kind);
             }
             Hit::Suggestion(index) => {
                 let url = self
@@ -1667,6 +1663,13 @@ impl App {
             }
             let id = model.tabs[index].id;
             let url = model.tabs[index].url.clone();
+            // Record the closure for Reopen (Ctrl+Shift+T / tab menu),
+            // like the Servo shell's closed list. The last-tab case
+            // above only navigates away and is not recorded, as there.
+            if !url.is_empty() {
+                let title = model.tabs[index].title.clone();
+                model.closed_tabs.push((url.clone(), title));
+            }
             if url.starts_with("http") {
                 model.visits.push(url);
             }
@@ -1683,6 +1686,41 @@ impl App {
         };
         self.tabs.retain(|tab| tab.id != id);
         self.apply_bounds();
+    }
+
+    /// One zoom step: -1 out, +1 in, 0 reset, 2 fullscreen (the app
+    /// menu's zoom row). Shared by the zoom row, the zoom bubble and
+    /// the Ctrl++/Ctrl+-/Ctrl+0 keys, so every path raises the
+    /// transient bubble the same way.
+    fn zoom_step(&mut self, kind: i8) {
+        let next = match kind {
+            -1 => (self.model().prefs.zoom / 1.1).clamp(0.5, 3.0),
+            1 => (self.model().prefs.zoom * 1.1).clamp(0.5, 3.0),
+            2 => {
+                self.toggle_fullscreen();
+                self.model().prefs.zoom
+            }
+            _ => 1.0,
+        };
+        // A real change raises the transient zoom bubble; the
+        // loop drops it when the deadline passes.
+        if next != self.model().prefs.zoom {
+            self.model().zoom_until = Some(Instant::now() + Duration::from_secs(2));
+        }
+        self.model().prefs.zoom = next;
+        if let Some(webview) = self.active_webview() {
+            let _ = webview.zoom(next as f64);
+        }
+    }
+
+    /// Reopen the most recently closed tab (Ctrl+Shift+T, the tab
+    /// menu's Reopen row): its URL loads in the active tab, the same
+    /// behaviour as the Servo shell's reopen_closed_tab.
+    fn reopen_closed_tab(&mut self) {
+        let Some((url, _title)) = self.model().closed_tabs.pop() else {
+            return;
+        };
+        self.load_in_active(&url);
     }
 
     fn run_menu(&mut self, index: usize, from_submenu: bool) {
@@ -1794,6 +1832,7 @@ impl App {
                 let index = self.model().active;
                 self.close_index(index);
             }
+            MenuId::ReopenClosed => self.reopen_closed_tab(),
             MenuId::SavePage => self.save_active_page(),
             MenuId::SaveLink => {
                 let url = self.model().context_link.clone();
@@ -2319,6 +2358,11 @@ impl App {
                 let index = self.model().active;
                 self.close_index(index);
             }
+            "reopen" => self.reopen_closed_tab(),
+            "bookmark" => self.toggle_bookmark(),
+            "zoomin" => self.zoom_step(1),
+            "zoomout" => self.zoom_step(-1),
+            "zoomreset" => self.zoom_step(0),
             "location" => self.focus_omnibox(),
             "reload" => self.reload_or_stop(),
             "back" => self.go_back(),
@@ -2476,6 +2520,7 @@ impl App {
                 None
             },
             clear_data: model.clear_data,
+            popup_progress: chrome::popup_progress(model.popup_since, Instant::now()),
             page_info: model.page_info,
             tab_drag: model.tab_drag,
             find_count: model.find_count,
@@ -2483,6 +2528,7 @@ impl App {
             suggestion: model.suggestion,
             completion,
             find_open: model.find_open,
+            find_focused: model.find_focused,
             find_query: model.find_query.clone(),
             fonts: &self.fonts,
             scale: self.scale,
@@ -2643,6 +2689,15 @@ impl App {
             .zoom_until
             .map(|until| until.saturating_duration_since(Instant::now()));
         let sample = match (sample, zoom_due) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        // A running popup entrance needs frames, not just a deadline.
+        let popup_due = chrome::popup_animating(self.model().popup_since, Instant::now())
+            .then(|| Duration::from_millis(16));
+        let sample = match (sample, popup_due) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (Some(a), None) => Some(a),
             (None, Some(b)) => Some(b),
@@ -3059,9 +3114,19 @@ impl ApplicationHandler for App {
                     Key::Character(text) if ctrl && shift && text.eq_ignore_ascii_case("i") => {
                         self.shortcut("devtools")
                     }
+                    Key::Character(text) if ctrl && shift && text.eq_ignore_ascii_case("t") => {
+                        self.reopen_closed_tab()
+                    }
                     Key::Character(text) if ctrl && text.eq_ignore_ascii_case("t") => {
                         self.shortcut("new")
                     }
+                    Key::Character(text) if ctrl && (text == "+" || text == "=") => {
+                        self.zoom_step(1)
+                    }
+                    Key::Character(text) if ctrl && (text == "-" || text == "_") => {
+                        self.zoom_step(-1)
+                    }
+                    Key::Character(text) if ctrl && text == "0" => self.zoom_step(0),
                     Key::Character(text) if ctrl && text.eq_ignore_ascii_case("w") => {
                         self.shortcut("close")
                     }
@@ -3073,6 +3138,9 @@ impl ApplicationHandler for App {
                     }
                     Key::Character(text) if ctrl && text.eq_ignore_ascii_case("f") => {
                         self.shortcut("find")
+                    }
+                    Key::Character(text) if ctrl && text.eq_ignore_ascii_case("d") => {
+                        self.toggle_bookmark()
                     }
                     Key::Character(text) if ctrl && text.eq_ignore_ascii_case("b") => {
                         self.shortcut("bookmarks")
@@ -3140,9 +3208,24 @@ impl ApplicationHandler for App {
                 model.generation += 1;
             }
         }
-        // The frame has no time-based animation, so a loading tab does not
-        // need a 60 Hz repaint: repaint when a WebKit callback changed the
-        // model (load started/finished, title, IPC) and otherwise sleep.
+        // Track popup entrances for the frame's slide animation: a
+        // change in the open-popup set starts the newest entrance,
+        // and while an entrance runs the generation bump keeps the
+        // dirty check below repainting it.
+        {
+            let mut model = self.model();
+            let sig = popup_signature(&model);
+            if sig != model.popup_sig {
+                model.popup_sig = sig;
+                model.popup_since = if sig != 0 { Some(Instant::now()) } else { None };
+            }
+            if chrome::popup_animating(model.popup_since, Instant::now()) {
+                model.generation += 1;
+            }
+        }
+        // Repaint when something changed the model (a WebKit callback,
+        // the popup-entrance tracking above) and otherwise sleep: a
+        // loading tab alone does not need a 60 Hz repaint.
         // A loading page used to request a redraw on every wake. On Xvfb the
         // present/resize comes back as an expose before `pump_app_events`
         // returns, so the glib poll never blocks and WebKit does not finish
@@ -3327,6 +3410,41 @@ fn normalize_mithu(uri: &str) -> String {
         return format!("mithu://{rest}{suffix}");
     }
     uri.to_string()
+}
+
+/// A signature of the model's open-popup set, for entrance
+/// tracking: any change means a different popup (or none) is now
+/// the one that most recently opened.
+fn popup_signature(model: &Model) -> u64 {
+    let mut sig = 0u64;
+    if model.menu.is_some() {
+        sig |= 1 << 0;
+    }
+    if model.tab_search {
+        sig |= 1 << 1;
+    }
+    if model.extensions {
+        sig |= 1 << 2;
+    }
+    if model.profile {
+        sig |= 1 << 3;
+    }
+    if model.downloads_open {
+        sig |= 1 << 4;
+    }
+    if model.page_info {
+        sig |= 1 << 5;
+    }
+    if model.bookmark_editor.is_some() {
+        sig |= 1 << 6;
+    }
+    if model.group_editor {
+        sig |= 1 << 7;
+    }
+    if model.omnibox_focused && !model.suggestion_list().is_empty() {
+        sig |= 1 << 8;
+    }
+    sig
 }
 
 fn on_ipc(shared: &Mutex<Model>, id: u64, body: &str) {
@@ -3647,14 +3765,19 @@ const INIT_SCRIPT: &str = r#"(function () {
     if (!event.ctrlKey && !event.metaKey) return;
     var key = event.key.toLowerCase();
     var name = null;
-    if (key === "t" && !event.shiftKey) name = "new";
+    if (key === "t" && event.shiftKey) name = "reopen";
+    else if (key === "t") name = "new";
     else if (key === "w") name = "close";
     else if (key === "l") name = "location";
     else if (key === "r") name = "reload";
     else if (key === "f") name = "find";
+    else if (key === "d") name = "bookmark";
     else if (key === "b") name = "bookmarks";
     else if (key === "h") name = "history";
     else if (key === "j") name = "downloads";
+    else if (key === "=" || key === "+") name = "zoomin";
+    else if (key === "-") name = "zoomout";
+    else if (key === "0") name = "zoomreset";
     else if (event.key === ",") name = "settings";
     else if (key === "tab" && event.shiftKey) name = "prev";
     else if (key === "tab") name = "next";

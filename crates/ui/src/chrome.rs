@@ -307,6 +307,12 @@ pub struct State<'a> {
     pub zoom_bubble: Option<f32>,
     /// The Delete-browsing-data dialog is open, with its selections.
     pub clear_data: Option<ClearData>,
+    /// Entrance progress of the popup that most recently opened,
+    /// 0..=1 as computed by [`popup_progress`]; 1.0 is the resting
+    /// state. The host owns the clock (see [`popup_animating`]); paint
+    /// slides popup cards up by the remaining fraction and hit testing
+    /// ignores this field entirely, always using resting geometry.
+    pub popup_progress: f32,
     /// Page-info popup (opened from the omnibox security chip) is showing.
     pub page_info: bool,
     /// In-progress tab drag, mirrored from the host so the strip can paint
@@ -322,6 +328,10 @@ pub struct State<'a> {
     /// selected text after it. Empty when there is no completion.
     pub completion: String,
     pub find_open: bool,
+    /// The find field holds keyboard focus (the host routes keys to
+    /// it): the find bar paints its caret. Only real keyboard focus
+    /// sets this — pointer interaction with the bar's buttons does not.
+    pub find_focused: bool,
     pub find_query: String,
     /// Latest find result as (current match, total matches), 1-based current.
     /// (0, 0) until the host reports a result via `set_find_count`.
@@ -1066,6 +1076,36 @@ struct Tools {
 
 // Paint
 
+/// How long a popup's entrance slide runs. Chromium's menu/bubble
+/// entrance is a ~150 ms fade-and-rise; the slide here is the frame's
+/// share of it (the painted frame has no per-surface alpha pass).
+pub const POPUP_SLIDE_MS: u64 = 150;
+
+/// Eased progress (0..=1) of a popup entrance that began at `started`,
+/// sampled at `now`: an ease-out cubic over [`POPUP_SLIDE_MS`]. No
+/// start, or a start that has run its course, is the resting 1.0.
+pub fn popup_progress(started: Option<std::time::Instant>, now: std::time::Instant) -> f32 {
+    let Some(started) = started else { return 1.0 };
+    let elapsed = now.saturating_duration_since(started).as_millis() as f32;
+    let t = (elapsed / POPUP_SLIDE_MS as f32).clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// Whether a popup entrance that began at `started` is still running
+/// at `now` — hosts repaint (and keep their wake deadline short)
+/// while this holds.
+pub fn popup_animating(started: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    started.is_some_and(|s| now.saturating_duration_since(s).as_millis() < POPUP_SLIDE_MS as u128)
+}
+
+/// The paint-only vertical offset of a popup card at the state's
+/// entrance progress: cards start 6 DIP above their resting place and
+/// settle into it. At progress 1.0 this is exactly 0, so a resting
+/// frame paints byte-identically to a frame with no animation.
+fn popup_dy(state: &State<'_>) -> f32 {
+    (state.popup_progress.clamp(0.0, 1.0) - 1.0) * dip(6.0)
+}
+
 pub fn paint(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     begin_paint(state);
     let p = pal();
@@ -1098,8 +1138,16 @@ pub fn paint(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     }
 
     let popup_open = state.omnibox_focused && !state.suggestions.is_empty();
+    // Popup cards paint at their resting place plus the entrance
+    // slide; hit testing never sees the offset (it works from the
+    // unshifted geometry), so a card is clickable at its final place
+    // from the first frame.
+    let slid_address = Rect {
+        y: tools.address.y + popup_dy(state),
+        ..tools.address
+    };
     if popup_open {
-        suggestions_card(pixels, width, height, state, tools.address);
+        suggestions_card(pixels, width, height, state, slid_address);
     }
     paint_omnibox(pixels, width, height, state, &tools, popup_open);
 
@@ -1119,10 +1167,14 @@ pub fn paint(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
         paint_find(pixels, width, height, state);
     }
     if popup_open {
-        paint_suggestions(pixels, width, height, state, tools.address);
+        paint_suggestions(pixels, width, height, state, slid_address);
     }
     if state.tab_search {
         let search = tab_layout(state.width, &state.tabs, state.scale, state.tab_scroll).search;
+        let search = Rect {
+            y: search.y + popup_dy(state),
+            ..search
+        };
         paint_tab_search(pixels, width, height, state, search);
     }
     if state.extensions {
@@ -1957,12 +2009,14 @@ fn shallow<'a>(state: &State<'a>) -> State<'a> {
         bookmark_editor: None,
         zoom_bubble: None,
         clear_data: None,
+        popup_progress: 1.0,
         page_info: false,
         tab_drag: None,
         suggestions: Vec::new(),
         suggestion: None,
         completion: String::new(),
         find_open: false,
+        find_focused: false,
         find_query: String::new(),
         find_count: (0, 0),
         fonts: state.fonts,
@@ -2431,6 +2485,24 @@ fn paint_find(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     let buttons = find_buttons(state);
     let controls = buttons[0].x - dip(8.0);
     draw_text_fade(pixels, width, height, state.fonts, r.x + dip(16.0), text_baseline(cy, MENU_FONT), MENU_FONT, color, text, r.x + dip(16.0), controls - dip(48.0), dip(12.0));
+    if state.find_focused {
+        // The caret marks the insertion point while the field holds
+        // keyboard focus: after the query text, or at the field's
+        // left edge while the placeholder shows.
+        let caret_x = r.x + dip(16.0) + text_width(state.fonts, &state.find_query, MENU_FONT);
+        if caret_x < controls - dip(4.0) {
+            fill_rect(
+                pixels,
+                width,
+                height,
+                caret_x.round(),
+                (cy - dip(9.0)).round(),
+                dip(1.0).max(1.0),
+                dip(18.0),
+                p.text,
+            );
+        }
+    }
     if !state.find_query.is_empty() {
         let count = find_count_text(state.find_count.0, state.find_count.1);
         let cw = text_width(state.fonts, &count, UI_FONT);
@@ -2688,6 +2760,21 @@ fn paint_tab_search(pixels: &mut [u32], width: u32, height: u32, state: &State<'
     // query (or its placeholder), and the caret at the end of the text.
     let input = tab_search_input_rect(state, anchor);
     fill_round(pixels, width, height, input.x, input.y, input.w, input.h, input.h / 2.0, p.omnibox);
+    // The filter field holds keyboard focus for as long as the panel
+    // is open (both hosts route the panel's keys to it), so it wears
+    // the omnibox's focus ring.
+    stroke_round(
+        pixels,
+        width,
+        height,
+        input.x,
+        input.y,
+        input.w,
+        input.h,
+        input.h / 2.0,
+        dip(2.0),
+        p.primary,
+    );
     let icon = dip(16.0);
     icons::blit(
         pixels,
@@ -2712,6 +2799,18 @@ fn paint_tab_search(pixels: &mut [u32], width: u32, height: u32, state: &State<'
             UI_FONT,
             p.text_secondary,
             "Search tabs",
+        );
+        // The caret marks the insertion point even before any typing,
+        // matching the caret the non-empty query gets below.
+        fill_rect(
+            pixels,
+            width,
+            height,
+            text_x,
+            input.y + dip(7.0),
+            dip(1.5).max(1.0),
+            input.h - dip(14.0),
+            p.primary,
         );
     } else {
         draw_text(
@@ -2781,6 +2880,10 @@ fn profile_rect(state: &State<'_>) -> Rect {
 fn paint_extensions(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     let p = pal();
     let rect = extensions_rect(state);
+    let rect = Rect {
+        y: rect.y + popup_dy(state),
+        ..rect
+    };
     elevated(pixels, width, height, rect, dip(BUBBLE_RADIUS), p.popup);
     draw_text(pixels, width, height, state.fonts, rect.x + dip(20.0), rect.y + dip(32.0), 15.0, p.text, "Extensions");
     draw_text(pixels, width, height, state.fonts, rect.x + dip(20.0), rect.y + dip(58.0), MENU_FONT, p.text_secondary, "No extensions installed");
@@ -2790,6 +2893,10 @@ fn paint_extensions(pixels: &mut [u32], width: u32, height: u32, state: &State<'
 fn paint_profile_card(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     let p = pal();
     let rect = profile_rect(state);
+    let rect = Rect {
+        y: rect.y + popup_dy(state),
+        ..rect
+    };
     elevated(pixels, width, height, rect, dip(BUBBLE_RADIUS), p.popup);
     // Header: tonal band with the generic signed-out avatar.
     let header = Rect { x: rect.x + dip(8.0), y: rect.y + dip(8.0), w: rect.w - dip(16.0), h: dip(104.0) };
@@ -2827,6 +2934,10 @@ fn page_info_rect(state: &State<'_>) -> Rect {
 fn paint_page_info(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     let p = pal();
     let rect = page_info_rect(state);
+    let rect = Rect {
+        y: rect.y + popup_dy(state),
+        ..rect
+    };
     elevated(pixels, width, height, rect, dip(BUBBLE_RADIUS), p.popup);
     let left = rect.x + dip(20.0);
     let right = rect.right() - dip(20.0);
@@ -2932,7 +3043,14 @@ fn download_action_rects(state: &State<'_>, pos: usize, row: &DownloadRow) -> Ve
 
 fn paint_downloads(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     let p = pal();
+    // Card, rows, action cells and footer all paint shifted by the
+    // entrance slide; their hit rects stay at the resting geometry.
+    let dy = popup_dy(state);
     let rect = downloads_rect(state);
+    let rect = Rect {
+        y: rect.y + dy,
+        ..rect
+    };
     elevated(pixels, width, height, rect, dip(BUBBLE_RADIUS), p.popup);
     let cy = rect.y + dip(DOWNLOADS_HEADER_H) / 2.0;
     icons::blit(pixels, width, height, rect.x + dip(20.0), (cy - dip(10.0)).round(), dip(20.0), Kind::Download, p.text_secondary);
@@ -2940,10 +3058,25 @@ fn paint_downloads(pixels: &mut [u32], width: u32, height: u32, state: &State<'_
     for (pos, index) in download_display(state).into_iter().enumerate() {
         let row = &state.downloads[index];
         let row_rect = download_row_rect(state, pos);
+        let row_rect = Rect {
+            y: row_rect.y + dy,
+            ..row_rect
+        };
         if row_rect.contains(state.pointer.0, state.pointer.1) {
             fill_rect_alpha(pixels, width, height, row_rect.x, row_rect.y, row_rect.w, row_rect.h, p.ink.0, p.ink.1);
         }
-        let cells = download_action_rects(state, pos, row);
+        let cells: Vec<(DownloadAction, Rect)> = download_action_rects(state, pos, row)
+            .into_iter()
+            .map(|(action, cell)| {
+                (
+                    action,
+                    Rect {
+                        y: cell.y + dy,
+                        ..cell
+                    },
+                )
+            })
+            .collect();
         let text_right = cells.first().map(|(_, cell)| cell.x - dip(12.0)).unwrap_or_else(|| row_rect.right() - dip(16.0));
         let left = row_rect.x + dip(20.0);
         draw_text_fade(pixels, width, height, state.fonts, left, row_rect.y + dip(24.0), MENU_FONT, p.text, &row.name, left, text_right, dip(12.0));
@@ -2971,6 +3104,10 @@ fn paint_downloads(pixels: &mut [u32], width: u32, height: u32, state: &State<'_
         }
     }
     let footer = downloads_footer_rect(state);
+    let footer = Rect {
+        y: footer.y + dy,
+        ..footer
+    };
     fill_rect(pixels, width, height, footer.x, footer.y, footer.w, dip(1.0).max(1.0), p.divider);
     if footer.contains(state.pointer.0, state.pointer.1) {
         fill_rect_alpha(pixels, width, height, footer.x, footer.y, footer.w, footer.h, p.ink.0, p.ink.1);
@@ -3007,14 +3144,39 @@ fn bookmark_editor_buttons(state: &State<'_>) -> (Rect, Rect) {
 fn paint_bookmark_editor(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     let Some(editor) = &state.bookmark_editor else { return };
     let p = pal();
+    // Card, field and buttons all paint shifted by the entrance
+    // slide; their hit rects stay at the resting geometry.
+    let dy = popup_dy(state);
     let rect = bookmark_editor_rect(state);
+    let rect = Rect {
+        y: rect.y + dy,
+        ..rect
+    };
     elevated(pixels, width, height, rect, dip(BUBBLE_RADIUS), p.popup);
     let left = rect.x + dip(16.0);
     draw_text(pixels, width, height, state.fonts, left, rect.y + dip(32.0), 15.0, p.text, editor.title());
     // Name field, drawn like the omnibox: container fill, text, caret.
+    // The open editor's field is the keyboard focus (both hosts route
+    // keys to it), so its outline is the focus ring, not the hairline
+    // an unfocused field would get.
     let field = bookmark_editor_field(state);
+    let field = Rect {
+        y: field.y + dy,
+        ..field
+    };
     fill_round(pixels, width, height, field.x, field.y, field.w, field.h, dip(8.0), p.omnibox);
-    stroke_round(pixels, width, height, field.x, field.y, field.w, field.h, dip(8.0), dip(1.0), p.divider);
+    stroke_round(
+        pixels,
+        width,
+        height,
+        field.x,
+        field.y,
+        field.w,
+        field.h,
+        dip(8.0),
+        dip(2.0),
+        p.primary,
+    );
     let cy = field.y + field.h / 2.0;
     let text_left = field.x + dip(10.0);
     let text_right = field.right() - dip(10.0);
@@ -3031,6 +3193,14 @@ fn paint_bookmark_editor(pixels: &mut [u32], width: u32, height: u32, state: &St
     let folder_left = left + dip(76.0);
     draw_text_fade(pixels, width, height, state.fonts, folder_left, text_baseline(folder_y, MENU_FONT), MENU_FONT, p.text, &editor.folder, folder_left, rect.right() - dip(16.0), dip(8.0));
     let (remove, done) = bookmark_editor_buttons(state);
+    let remove = Rect {
+        y: remove.y + dy,
+        ..remove
+    };
+    let done = Rect {
+        y: done.y + dy,
+        ..done
+    };
     let on_primary = if state.dark { rgb(0x06, 0x2E, 0x6F) } else { rgb(0xFF, 0xFF, 0xFF) };
     for (cell, label, filled) in [(remove, "Remove", false), (done, "Done", true)] {
         if filled {
@@ -3214,7 +3384,14 @@ fn paint_clear_data(pixels: &mut [u32], width: u32, height: u32, state: &State<'
 
 fn paint_menu(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>, popup: Popup) {
     let p = pal();
+    // Painted at the resting rect plus the entrance slide; menu_hit
+    // keeps using menu_rect itself, so rows are live at their final
+    // place from the first frame.
     let rect = menu_rect(state, popup);
+    let rect = Rect {
+        y: rect.y + popup_dy(state),
+        ..rect
+    };
     elevated(pixels, width, height, rect, dip(MENU_RADIUS), p.popup);
     let mut y = rect.y + dip(8.0);
     for (index, label) in state.menu_labels.iter().enumerate() {
@@ -3467,6 +3644,10 @@ fn group_dots(card: Rect) -> Vec<Rect> {
 fn paint_group_editor(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     let p = pal();
     let card = group_card(state);
+    let card = Rect {
+        y: card.y + popup_dy(state),
+        ..card
+    };
     elevated(pixels, width, height, card, dip(BUBBLE_RADIUS), p.popup);
     draw_text(pixels, width, height, state.fonts, card.x + dip(16.0), card.y + dip(28.0), 14.0, p.text, "Tab group");
     for (index, dot) in group_dots(card).iter().enumerate() {
@@ -3509,6 +3690,10 @@ fn permission_button(bar: Rect, allow: bool) -> Rect {
 fn paint_permission(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     let p = pal();
     let bar = permission_bar(state);
+    let bar = Rect {
+        y: bar.y + popup_dy(state),
+        ..bar
+    };
     elevated(pixels, width, height, bar, dip(BUBBLE_RADIUS), p.popup);
     let cy = bar.y + bar.h / 2.0;
     let right = permission_button(bar, false).x - dip(8.0);
@@ -3943,12 +4128,14 @@ mod tests {
                 bookmark_editor: None,
                 zoom_bubble: None,
                 clear_data: None,
+                popup_progress: 1.0,
                 page_info: false,
                 tab_drag: None,
                 suggestions: Vec::new(),
                 suggestion: None,
                 completion: String::new(),
                 find_open: false,
+                find_focused: false,
                 find_query: String::new(),
                 find_count: (0, 0),
                 fonts,
@@ -5043,5 +5230,187 @@ mod tests {
         let mut state = test_state(&fonts, w as f32, h as f32, false);
         state.maximized = true;
         assert_eq!(hit(&state, w as f32 - 69.0, 17.0), Hit::Maximize);
+    }
+
+    #[test]
+    fn popup_progress_eases_out_and_rests_at_one() {
+        let now = std::time::Instant::now();
+        // No entrance in flight is the resting state.
+        assert_eq!(popup_progress(None, now), 1.0);
+        assert!(!popup_animating(None, now));
+        // The first frame of an entrance is fully un-progressed, and
+        // the entrance is still running.
+        assert_eq!(popup_progress(Some(now), now), 0.0);
+        assert!(popup_animating(Some(now), now));
+        // Ease-out: halfway through the clock, more than half the
+        // slide is done; the progress is monotonic in between.
+        let mid = popup_progress(
+            Some(now),
+            now + std::time::Duration::from_millis(POPUP_SLIDE_MS / 2),
+        );
+        assert!(mid > 0.5 && mid < 1.0);
+        let quarter = popup_progress(
+            Some(now),
+            now + std::time::Duration::from_millis(POPUP_SLIDE_MS / 4),
+        );
+        assert!(quarter < mid);
+        // At and past the duration the entrance has completed, exactly.
+        let done = now + std::time::Duration::from_millis(POPUP_SLIDE_MS);
+        assert_eq!(popup_progress(Some(now), done), 1.0);
+        assert!(!popup_animating(Some(now), done));
+        assert_eq!(
+            popup_progress(Some(now), now + std::time::Duration::from_secs(5)),
+            1.0
+        );
+    }
+
+    #[test]
+    fn popup_slide_moves_paint_but_never_hit_testing() {
+        let fonts = FontBook::bundled();
+        let (w, h) = (1280u32, 800u32);
+        let render = |progress: f32| {
+            let mut state = test_state(&fonts, w as f32, h as f32, false);
+            state.menu = Some(Popup::App);
+            state.menu_labels = vec!["New tab\tCtrl+T".into(), "Settings".into()];
+            state.popup_progress = progress;
+            let mut pixels = vec![0u32; (w * h) as usize];
+            paint(&mut pixels, w, h, &state);
+            pixels
+        };
+        // Mid-entrance the menu paints somewhere else; at rest the
+        // slide offset is exactly zero.
+        assert_ne!(render(0.0), render(1.0));
+        let mut resting = test_state(&fonts, w as f32, h as f32, false);
+        resting.popup_progress = 1.0;
+        assert_eq!(popup_dy(&resting), 0.0);
+        // Hit testing is computed from resting geometry at every
+        // progress value: the same points report the same hits.
+        let mut state = test_state(&fonts, w as f32, h as f32, false);
+        state.menu = Some(Popup::App);
+        state.menu_labels = vec!["New tab\tCtrl+T".into(), "Settings".into()];
+        state.popup_progress = 0.0;
+        let hits_at_start: Vec<Hit> = (0..w as usize)
+            .step_by(37)
+            .flat_map(|x| (0..h as usize).step_by(31).map(move |y| (x, y)))
+            .map(|(x, y)| hit(&state, x as f32, y as f32))
+            .collect();
+        state.popup_progress = 1.0;
+        let hits_at_rest: Vec<Hit> = (0..w as usize)
+            .step_by(37)
+            .flat_map(|x| (0..h as usize).step_by(31).map(move |y| (x, y)))
+            .map(|(x, y)| hit(&state, x as f32, y as f32))
+            .collect();
+        assert_eq!(hits_at_start, hits_at_rest);
+        // A point on the first row at its resting place hits that row
+        // even on the entrance's first frame.
+        let rect = menu_rect(&state, Popup::App);
+        assert_eq!(hit(&state, rect.x + 20.0, rect.y + 24.0), Hit::MenuItem(0));
+    }
+
+    #[test]
+    fn find_caret_paints_only_with_keyboard_focus() {
+        let fonts = FontBook::bundled();
+        let (w, h) = (1280u32, 800u32);
+        let render = |focused: bool| {
+            let mut state = test_state(&fonts, w as f32, h as f32, false);
+            state.find_open = true;
+            state.find_focused = focused;
+            state.find_query = "abc".into();
+            let mut pixels = vec![0u32; (w * h) as usize];
+            paint(&mut pixels, w, h, &state);
+            pixels
+        };
+        let unfocused = render(false);
+        let focused = render(true);
+        assert_ne!(unfocused, focused);
+        // The only difference is inside the find bar itself.
+        let mut state = test_state(&fonts, w as f32, h as f32, false);
+        state.find_open = true;
+        let rect = find_rect(&state);
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                if unfocused[y * w as usize + x] != focused[y * w as usize + x] {
+                    assert!(
+                        x as f32 >= rect.x - 2.0
+                            && x as f32 <= rect.right() + 2.0
+                            && y as f32 >= rect.y - 2.0
+                            && y as f32 <= rect.bottom() + 2.0,
+                        "caret paint leaked outside the find bar at ({x}, {y})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tab_search_input_wears_the_focus_ring() {
+        let fonts = FontBook::bundled();
+        let (w, h) = (1280u32, 800u32);
+        let mut state = test_state(&fonts, w as f32, h as f32, false);
+        state.tab_search = true;
+        let mut pixels = vec![0u32; (w * h) as usize];
+        paint(&mut pixels, w, h, &state);
+        // The pill's top edge carries the primary focus ring.
+        let anchor = tab_layout(state.width, &state.tabs, state.scale, state.tab_scroll).search;
+        let input = tab_search_input_rect(&state, anchor);
+        let cx = (input.x + input.w / 2.0) as usize;
+        let top = input.y as usize;
+        let ring = (0..3).any(|dy| pixels[(top + dy) * w as usize + cx] == LIGHT.primary);
+        assert!(ring, "no primary ring on the tab-search input's top edge");
+    }
+
+    fn rel_luminance(c: u32) -> f64 {
+        let f = |v: u32| {
+            let v = v as f64 / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * f((c >> 16) & 0xFF) + 0.7152 * f((c >> 8) & 0xFF) + 0.0722 * f(c & 0xFF)
+    }
+
+    fn contrast(a: u32, b: u32) -> f64 {
+        let (la, lb) = (rel_luminance(a), rel_luminance(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    #[test]
+    fn palette_text_pairs_meet_wcag_aa() {
+        // Every foreground/background pair the frame actually paints
+        // text with, at UI sizes (12-15 DIP), must clear WCAG AA's
+        // 4.5:1 for normal text. (Disabled-state text is exempt and
+        // not listed.)
+        for p in [&LIGHT, &DARK] {
+            for (fg, bg, what) in [
+                (p.text, p.toolbar, "text on toolbar"),
+                (p.text, p.frame, "text on frame"),
+                (p.text, p.omnibox, "text on omnibox"),
+                (p.text, p.popup, "text on popup"),
+                (p.text, p.tab_hover, "text on tab hover"),
+                (p.text_secondary, p.toolbar, "secondary on toolbar"),
+                (p.text_secondary, p.frame, "secondary on frame"),
+                (p.text_secondary, p.omnibox, "secondary on omnibox"),
+                (p.text_secondary, p.popup, "secondary on popup"),
+                (p.text_secondary, p.tab_hover, "secondary on tab hover"),
+                (p.primary, p.toolbar, "primary on toolbar"),
+                (p.primary, p.popup, "primary on popup"),
+                (p.tooltip_text, p.tooltip, "tooltip text"),
+            ] {
+                assert!(contrast(fg, bg) >= 4.5, "{what}: {:.2}:1", contrast(fg, bg));
+            }
+        }
+        // Button text on the primary fill, both themes (the dark
+        // on-primary is the literal the bubbles paint with).
+        assert!(contrast(rgb(0xFF, 0xFF, 0xFF), LIGHT.primary) >= 4.5);
+        assert!(contrast(rgb(0x06, 0x2E, 0x6F), DARK.primary) >= 4.5);
+        // Group-name chips paint white text on the group colour.
+        for color in GROUP_COLOR {
+            assert!(
+                contrast(rgb(0xFF, 0xFF, 0xFF), color) >= 4.5,
+                "group chip {color:06X}"
+            );
+        }
     }
 }

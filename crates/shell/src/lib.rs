@@ -346,6 +346,19 @@ pub struct Browser {
     /// `evaluate_javascript` result, so this stays (0, 0) — the find bar's
     /// honest "no count" state — until the engine offers a counting query.
     find_count: (u32, u32),
+    /// Whether the downloads bubble is open (Phase 3).
+    downloads_open: bool,
+    /// The open bookmark-editor bubble's model, if any (Phase 3).
+    bookmark_editor: Option<chrome::BookmarkEditor>,
+    /// The open clear-browsing-data dialog's selections (Phase 3).
+    clear_data: Option<chrome::ClearData>,
+    /// Deadline for the transient zoom bubble (Phase 3).
+    zoom_until: Option<Instant>,
+    /// When the currently open popup began its entrance slide, and
+    /// the signature of the open-popup set it was computed from;
+    /// `spin` maintains both (see `popup_signature`).
+    popup_since: Option<Instant>,
+    popup_sig: u64,
     pending_url: Option<String>,
     dark: bool,
     scale: f32,
@@ -538,6 +551,8 @@ impl Browser {
             bookmark_editor: None,
             clear_data: None,
             zoom_until: None,
+            popup_since: None,
+            popup_sig: 0,
             tab_drag: None,
             find_count: (0, 0),
             pending_url: None,
@@ -591,8 +606,62 @@ impl Browser {
         self.apply_theme();
     }
 
+    /// True while a chrome animation is in flight: today that is a
+    /// popup's entrance slide.
     pub fn chrome_animating(&self) -> bool {
-        false
+        chrome::popup_animating(self.popup_since, Instant::now())
+    }
+
+    /// Track popup entrances for the frame's slide animation: when
+    /// the set of open popups changes, the newest entrance starts
+    /// now; while an entrance runs, keep repainting so it plays out.
+    fn note_popup_transitions(&mut self) {
+        let sig = self.popup_signature();
+        if sig != self.popup_sig {
+            self.popup_sig = sig;
+            self.popup_since = if sig != 0 { Some(Instant::now()) } else { None };
+        }
+        if chrome::popup_animating(self.popup_since, Instant::now()) {
+            self.bump();
+        }
+    }
+
+    /// A signature of the open-popup set: any change means a
+    /// different popup (or none) most recently opened. The submenu
+    /// is excluded on purpose - it rides its parent menu's entrance.
+    fn popup_signature(&self) -> u64 {
+        let mut sig = 0u64;
+        if self.menu.is_some() {
+            sig |= 1 << 0;
+        }
+        if self.tab_search {
+            sig |= 1 << 1;
+        }
+        if self.extensions_open {
+            sig |= 1 << 2;
+        }
+        if self.profile_open {
+            sig |= 1 << 3;
+        }
+        if self.downloads_open {
+            sig |= 1 << 4;
+        }
+        if self.page_info_open {
+            sig |= 1 << 5;
+        }
+        if self.bookmark_editor.is_some() {
+            sig |= 1 << 6;
+        }
+        if self.group_editor {
+            sig |= 1 << 7;
+        }
+        if !self.permission_prompt.is_empty() {
+            sig |= 1 << 8;
+        }
+        if self.omnibox_focused && !self.suggestion_list().is_empty() {
+            sig |= 1 << 9;
+        }
+        sig
     }
 
     pub fn content_revision(&self) -> u64 {
@@ -2070,6 +2139,7 @@ impl Browser {
             self.zoom_until = None;
             self.bump();
         }
+        self.note_popup_transitions();
         self.adopt_pending();
         self.drain_downloads();
         self.drain_permissions();
@@ -2254,6 +2324,10 @@ impl Browser {
         }
         if let Some(until) = self.zoom_until {
             limit = limit.min(until.saturating_duration_since(Instant::now()));
+        }
+        // A running popup entrance needs frames, not just a deadline.
+        if chrome::popup_animating(self.popup_since, Instant::now()) {
+            limit = limit.min(Duration::from_millis(16));
         }
         limit.max(Duration::from_millis(1))
     }
@@ -3278,6 +3352,7 @@ impl Browser {
                 None
             },
             clear_data: self.clear_data,
+            popup_progress: chrome::popup_progress(self.popup_since, Instant::now()),
             page_info: self.page_info_open,
             tab_drag: self.tab_drag,
             find_count: self.find_count,
@@ -3285,6 +3360,7 @@ impl Browser {
             suggestion: self.suggestion,
             completion,
             find_open: self.find_open,
+            find_focused: self.find_focused,
             find_query: self.find_query.clone(),
             fonts: &self.fonts,
             scale: self.scale,
