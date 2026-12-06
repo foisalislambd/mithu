@@ -1167,6 +1167,10 @@ select, .text {{ background:var(--field); border:0; border-radius:4px; padding:8
 .btn {{ border:0; background:var(--accent); color:var(--accent-ink); border-radius:18px; min-height:36px; padding:0 16px; cursor:pointer; font-weight:500; }}
 .btn.quiet {{ background:transparent; color:var(--accent); border:1px solid var(--hairline); }}
 .btn.danger {{ background:transparent; color:var(--danger); border:1px solid var(--danger); }}
+.btn:not(:disabled):hover {{ filter:brightness(1.08); }}
+.btn.quiet:not(:disabled):hover, .btn.danger:not(:disabled):hover {{ background:var(--hover); filter:none; }}
+.btn:focus-visible, .sw:focus-visible, nav a:focus-visible, .folders a:focus-visible {{ outline:2px solid var(--accent); outline-offset:2px; }}
+select:focus, .text:focus, .editor textarea:focus, .search:focus {{ outline:2px solid var(--accent); outline-offset:1px; }}
 .tiles {{ display:grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap:12px; }}
 .tile {{ background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; min-height:88px; }}
 .center {{ min-height:70vh; display:grid; place-items:center; text-align:center; }}
@@ -1182,13 +1186,14 @@ td {{ padding:10px 8px; border-top:1px solid var(--line); vertical-align:top; }}
 .empty {{ min-height:50vh; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; color:var(--muted); text-align:center; }}
 .tabs {{ display:flex; gap:16px; border-bottom:1px solid var(--line); margin-bottom:16px; }}
 .tabs a {{ color:var(--muted); padding:10px 4px; font-weight:500; font-size:13px; }}
+.tabs a:hover {{ color:var(--ink); }}
 .tabs a.on {{ color:var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }}
 nav .sep {{ height:1px; margin:8px 16px; background:var(--line); }}
 .day {{ font-size:15px; font-weight:500; color:var(--ink); margin:8px 0 8px; }}
 .hrow {{ display:flex; align-items:center; min-height:36px; gap:8px; padding:0 14px; }}
+.hrow:hover {{ background:var(--hover); }}
 .hrow + .hrow {{ box-shadow: inset 0 1px 0 var(--line); }}
-.htime {{ width:64px; flex:none; color:#646464; font-size:13px; }}
-html[data-theme="dark"] .htime {{ color:#9aa0a6; }}
+.htime {{ width:64px; flex:none; color:var(--muted); font-size:13px; }}
 .favicon {{ width:16px; height:16px; border-radius:2px; background:var(--field); flex:none; }}
 .hmain {{ flex:1; min-width:0; }}
 .hmain a {{ color:var(--ink); font-size:13px; }}
@@ -1826,6 +1831,12 @@ fn history_body(spec: &str, prefs: &Prefs) -> String {
         for host in hosts {
             rows.push_str(&format!("<h2>{}</h2><div class=\"card\">", esc(&host)));
             for visit in prefs.history.iter().rev() {
+                // The search filter applies to the rows too, not just
+                // to which hosts appear: a grouped search used to list
+                // every visit of a matched host, matching or not.
+                if !q.is_empty() && !visit.url.to_ascii_lowercase().contains(&q) && !visit.title.to_ascii_lowercase().contains(&q) {
+                    continue;
+                }
                 if host_of(&visit.url) == host {
                     rows.push_str(&history_row(visit));
                 }
@@ -1853,7 +1864,12 @@ fn history_body(spec: &str, prefs: &Prefs) -> String {
         }
     }
     if rows.is_empty() {
-        rows = empty_art("history", "Your browsing history appears here");
+        // A search that matched nothing is not an empty history.
+        rows = if q.is_empty() {
+            empty_art("history", "Your browsing history appears here")
+        } else {
+            empty_art("history", "No history matches your search")
+        };
     }
     let date_on = if grouped { "" } else { " class=\"on\"" };
     let group_on = if grouped { " class=\"on\"" } else { "" };
@@ -1907,17 +1923,31 @@ fn downloads_body(spec: &str, prefs: &Prefs) -> String {
         actions.push_str(&format!(
             "<button class=\"btn quiet\" onclick=\"go('download', {{key:'{key}', value:'reveal'}}, 'mithu://downloads')\">Show in folder</button><button class=\"btn quiet\" onclick=\"go('download', {{key:'{key}', value:'remove'}}, 'mithu://downloads')\">Remove</button>"
         ));
+        // The stored state word is a machine token; the page shows
+        // the same human labels the downloads bubble uses.
+        let state_label = match item.state.as_str() {
+            "progressing" => "Downloading",
+            "done" => "Complete",
+            "canceled" => "Canceled",
+            "error" => "Download failed",
+            other => other,
+        };
         rows.push_str(&format!(
             "<div class=\"dl\">{ico}<div class=\"grow\"><a href=\"{}\">{}</a><small style=\"display:block;color:var(--muted)\">{}{}</small></div>{actions}</div>",
             esc(&item.url),
             esc(name),
-            esc(&item.state),
+            esc(state_label),
             esc(&size),
             ico = nav_svg(crate::icons::Kind::Download.svg()),
         ));
     }
     if rows.is_empty() {
-        return empty_art("downloads", "Files you download appear here");
+        // A search that matched nothing is not an empty list.
+        return if q.is_empty() {
+            empty_art("downloads", "Files you download appear here")
+        } else {
+            empty_art("downloads", "No downloads match your search")
+        };
     }
     format!("<div class=\"card\">{rows}</div>")
 }
