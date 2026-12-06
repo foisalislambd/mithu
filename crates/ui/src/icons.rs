@@ -66,6 +66,20 @@ pub enum Kind {
     Share,
     /// Question-mark glyph for "Help" menu rows.
     Help,
+    /// Expand glyph for the zoom row's fullscreen button.
+    Fullscreen,
+    /// Generic file glyph for download rows.
+    File,
+    /// Text-document glyph for download rows.
+    FileText,
+    /// Image glyph for download rows.
+    FileImage,
+    /// Film glyph for video download rows.
+    FileVideo,
+    /// Music glyph for audio download rows.
+    FileAudio,
+    /// Archive glyph for compressed download rows.
+    FileArchive,
 }
 
 pub fn blit(
@@ -202,6 +216,13 @@ impl Kind {
             Kind::Translate => include_str!("../icons/lucide/languages.svg"),
             Kind::Share => include_str!("../icons/lucide/share.svg"),
             Kind::Help => include_str!("../icons/lucide/circle-question-mark.svg"),
+            Kind::Fullscreen => include_str!("../icons/lucide/expand.svg"),
+            Kind::File => include_str!("../icons/lucide/file.svg"),
+            Kind::FileText => include_str!("../icons/lucide/file-text.svg"),
+            Kind::FileImage => include_str!("../icons/lucide/file-image.svg"),
+            Kind::FileVideo => include_str!("../icons/lucide/file-video.svg"),
+            Kind::FileAudio => include_str!("../icons/lucide/file-audio.svg"),
+            Kind::FileArchive => include_str!("../icons/lucide/file-archive.svg"),
         }
     }
 }

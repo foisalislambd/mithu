@@ -3078,7 +3078,10 @@ fn paint_downloads(pixels: &mut [u32], width: u32, height: u32, state: &State<'_
             })
             .collect();
         let text_right = cells.first().map(|(_, cell)| cell.x - dip(12.0)).unwrap_or_else(|| row_rect.right() - dip(16.0));
-        let left = row_rect.x + dip(20.0);
+        // A file-type glyph leads the row; the name, status and
+        // progress bar all start after it.
+        icons::blit(pixels, width, height, (row_rect.x + dip(16.0)).round(), (row_rect.y + dip(11.0)).round(), dip(28.0), download_file_icon(&row.name), p.text_secondary);
+        let left = row_rect.x + dip(56.0);
         draw_text_fade(pixels, width, height, state.fonts, left, row_rect.y + dip(24.0), MENU_FONT, p.text, &row.name, left, text_right, dip(12.0));
         draw_text_fade(pixels, width, height, state.fonts, left, row_rect.y + dip(44.0), UI_FONT, p.text_secondary, &row.status_text(), left, text_right, dip(12.0));
         if row.progressing() {
@@ -3433,7 +3436,7 @@ fn paint_menu(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>, po
 
 fn paint_zoom_controls(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>, row: Rect, percent: &str) {
     let p = pal();
-    let buttons = ["\u{2212}", percent, "+", "\u{26f6}"];
+    let buttons = ["\u{2212}", percent, "+", ""];
     let mut x = row.right() - dip(164.0);
     let cy = row.y + row.h / 2.0;
     for (index, label) in buttons.iter().enumerate() {
@@ -3446,9 +3449,31 @@ fn paint_zoom_controls(pixels: &mut [u32], width: u32, height: u32, state: &Stat
                 fill_round_alpha(pixels, width, height, b.x, b.y, b.w, b.h, dip(6.0), p.ink.0, p.ink.1);
             }
         }
-        let tw = text_width(state.fonts, label, UI_FONT);
-        draw_text(pixels, width, height, state.fonts, cell.x + (cell.w - tw) / 2.0, text_baseline(cy, UI_FONT), UI_FONT, p.text, label);
+        if index == 3 {
+            // The fullscreen toggle is the Lucide expand glyph, not a
+            // font symbol: U+26F6 is missing from many text fonts and
+            // rendered as tofu or nothing.
+            centered_icon(pixels, width, height, cell, Kind::Fullscreen, dip(16.0), p.text);
+        } else {
+            let tw = text_width(state.fonts, label, UI_FONT);
+            draw_text(pixels, width, height, state.fonts, cell.x + (cell.w - tw) / 2.0, text_baseline(cy, UI_FONT), UI_FONT, p.text, label);
+        }
         x += w;
+    }
+}
+
+/// The download row's file-type glyph, chosen by the file name's
+/// extension (case-insensitive); anything unrecognised gets the
+/// generic file glyph, as in Chromium's downloads UI.
+fn download_file_icon(name: &str) -> Kind {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif" => Kind::FileImage,
+        "mp4" | "webm" | "mkv" | "mov" | "avi" => Kind::FileVideo,
+        "mp3" | "wav" | "ogg" | "flac" | "m4a" | "opus" => Kind::FileAudio,
+        "zip" | "tar" | "gz" | "bz2" | "xz" | "7z" | "rar" | "tgz" => Kind::FileArchive,
+        "pdf" | "txt" | "md" | "log" | "doc" | "docx" | "odt" | "rtf" => Kind::FileText,
+        _ => Kind::File,
     }
 }
 
