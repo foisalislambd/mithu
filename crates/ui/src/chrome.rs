@@ -1524,7 +1524,10 @@ fn paint_omnibox(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>,
         // chip is shown, so the fallback is unreachable.
         let chip = security_chip(state, tools).unwrap_or(Rect { x: chip_x, y: chip_y, w: chip_h, h: chip_h });
         if chip.contains(state.pointer.0, state.pointer.1) {
-            fill_round_alpha(pixels, width, height, chip.x, chip.y, chip.w, chip.h, chip_h / 2.0, p.ink.0, p.ink.1.saturating_mul(2));
+            // Hover deepens the chip's ink; a press deepens it further,
+            // to the same pressed token the toolbar buttons use.
+            let (ink, alpha) = if state.pressed { p.ink_pressed } else { (p.ink.0, p.ink.1.saturating_mul(2)) };
+            fill_round_alpha(pixels, width, height, chip.x, chip.y, chip.w, chip.h, chip_h / 2.0, ink, alpha);
         }
         let icon_x = if label.is_empty() { (chip_x + (chip_h - icon) / 2.0).round() } else { chip_x + dip(6.0) };
         match kind {
@@ -1549,7 +1552,14 @@ fn paint_omnibox(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>,
         let placeholder = format!("Search {} or type a URL", crate::search_engine_label());
         draw_text_fade(pixels, width, height, state.fonts, text_left, baseline, OMNIBOX_FONT, p.text_secondary, &placeholder, text_left, text_right, dip(18.0));
     } else if state.omnibox_focused {
-        draw_text_fade(pixels, width, height, state.fonts, text_left, baseline, OMNIBOX_FONT, p.text, shown, text_left, text_right, dip(18.0));
+        // The text scrolls horizontally so the caret is always
+        // visible: with a long URL and the caret at its end, an
+        // unscrolled field would paint the caret past the star and
+        // drop it, leaving the user typing blind.
+        let caret_w = text_width(state.fonts, &shown.chars().take(state.cursor).collect::<String>(), OMNIBOX_FONT);
+        let scroll = caret_scroll(caret_w + dip(2.0), text_right - text_left);
+        let origin = text_left - scroll;
+        draw_text_fade(pixels, width, height, state.fonts, origin, baseline, OMNIBOX_FONT, p.text, shown, text_left, text_right, dip(18.0));
         // The inline completion is painted as selected text: the typed
         // part stays plain, the suffix sits on the tonal selection wash,
         // and the caret stays at the boundary between them. It only
@@ -1561,7 +1571,7 @@ fn paint_omnibox(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>,
             ""
         };
         if !completion.is_empty() {
-            let suffix_x = text_left + text_width(state.fonts, shown, OMNIBOX_FONT);
+            let suffix_x = origin + text_width(state.fonts, shown, OMNIBOX_FONT);
             let suffix_w = text_width(state.fonts, completion, OMNIBOX_FONT);
             if suffix_x < text_right {
                 fill_rect(
@@ -1584,14 +1594,14 @@ fn paint_omnibox(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>,
                     OMNIBOX_FONT,
                     p.text,
                     completion,
-                    suffix_x,
+                    text_left,
                     text_right,
                     dip(18.0),
                 );
             }
         }
-        let caret = text_left + text_width(state.fonts, &shown.chars().take(state.cursor).collect::<String>(), OMNIBOX_FONT);
-        if caret < text_right {
+        let caret = origin + caret_w;
+        if caret >= text_left && caret < text_right {
             fill_rect(pixels, width, height, caret.round(), (cy - dip(9.0)).round(), dip(1.0).max(1.0), dip(18.0), p.text);
         }
     } else {
@@ -1754,10 +1764,11 @@ pub fn hit(state: &State<'_>, x: f32, y: f32) -> Hit {
         let search = tab_layout(state.width, &state.tabs, state.scale, state.tab_scroll).search;
         let rect = tab_search_rect(state, search);
         if rect.contains(x, y) {
-            // Rows index the filtered list, not the tab order.
+            // Rows index the filtered list, not the tab order, and
+            // only the rows the capped panel actually paints are live.
             let matches = tab_search_matches(&state.tabs, &state.tab_search_query);
             let pos = ((y - rect.y - dip(TAB_SEARCH_ROWS_Y)) / dip(MENU_ROW)).floor() as isize;
-            if pos >= 0 && (pos as usize) < matches.len() {
+            if pos >= 0 && (pos as usize) < matches.len().min(tab_search_rows_that_fit(rect)) {
                 return Hit::Tab(matches[pos as usize]);
             }
             return Hit::Panel;
@@ -1862,10 +1873,12 @@ pub fn hit(state: &State<'_>, x: f32, y: f32) -> Hit {
         if search.contains(x, y) {
             return Hit::TabSearch;
         }
-        if geom.scroll_btns[0].contains(x, y) {
+        // A scroll chevron at its end paints greyed and is inert, like
+        // Chromium's: the press falls through instead of scrolling nowhere.
+        if geom.scroll_btns[0].contains(x, y) && geom.applied_scroll > 0.0 {
             return Hit::TabScroll(-1);
         }
-        if geom.scroll_btns[1].contains(x, y) {
+        if geom.scroll_btns[1].contains(x, y) && geom.applied_scroll < geom.max_scroll {
             return Hit::TabScroll(1);
         }
         let Some(index) = tab_under(state.active, (x, y), tabs) else {
@@ -2365,7 +2378,10 @@ fn caption_at(width: f32, x: f32, scale: f32) -> Option<Hit> {
 fn paint_captions(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     let p = pal();
     let caption = dip(CAPTION_W);
-    let cap_h = dip(TAB_STRIP_PADDING + TAB_HIGHLIGHT_H);
+    // The hover fill spans the full strip height, the same region
+    // `caption_at` hit-tests (and Chromium's caption buttons use):
+    // at 34 DIP the bottom 6 DIP of the strip clicked with no fill.
+    let cap_h = dip(TAB_H);
     // A maximized window's middle button restores: it draws the
     // Restore glyph (two overlapping windows) instead of Maximize.
     let middle = if state.maximized { Kind::Restore } else { Kind::Maximize };
@@ -2484,13 +2500,19 @@ fn paint_find(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     let color = if state.find_query.is_empty() { p.text_secondary } else { p.text };
     let buttons = find_buttons(state);
     let controls = buttons[0].x - dip(8.0);
-    draw_text_fade(pixels, width, height, state.fonts, r.x + dip(16.0), text_baseline(cy, MENU_FONT), MENU_FONT, color, text, r.x + dip(16.0), controls - dip(48.0), dip(12.0));
+    // The query scrolls like the omnibox text: a long query keeps its
+    // caret (always at the end here) inside the field instead of
+    // painting it under the count and buttons.
+    let text_x = r.x + dip(16.0);
+    let query_w = text_width(state.fonts, &state.find_query, MENU_FONT);
+    let scroll = caret_scroll(query_w + dip(2.0), controls - dip(48.0) - text_x);
+    draw_text_fade(pixels, width, height, state.fonts, text_x - scroll, text_baseline(cy, MENU_FONT), MENU_FONT, color, text, text_x, controls - dip(48.0), dip(12.0));
     if state.find_focused {
         // The caret marks the insertion point while the field holds
         // keyboard focus: after the query text, or at the field's
         // left edge while the placeholder shows.
-        let caret_x = r.x + dip(16.0) + text_width(state.fonts, &state.find_query, MENU_FONT);
-        if caret_x < controls - dip(4.0) {
+        let caret_x = text_x - scroll + query_w;
+        if caret_x >= text_x && caret_x < controls - dip(4.0) {
             fill_rect(
                 pixels,
                 width,
@@ -2511,8 +2533,10 @@ fn paint_find(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     fill_rect(pixels, width, height, controls, (cy - dip(12.0)).round(), dip(1.0).max(1.0), dip(24.0), p.divider);
     for (glyph, cell) in buttons.into_iter().enumerate() {
         if cell.contains(state.pointer.0, state.pointer.1) {
+            // Pressed buttons deepen their ink, like the toolbar's.
+            let (ink, alpha) = if state.pressed { p.ink_pressed } else { p.ink };
             let (cx, ccy) = cell.center();
-            fill_circle_alpha(pixels, width, height, cx, ccy, cell.w / 2.0, p.ink.0, p.ink.1);
+            fill_circle_alpha(pixels, width, height, cx, ccy, cell.w / 2.0, ink, alpha);
         }
         match glyph {
             0 => chevron(pixels, width, height, cell, Dir::Up, p.text_secondary),
@@ -2735,8 +2759,25 @@ pub fn tab_search_matches(tabs: &[TabPaint], query: &str) -> Vec<usize> {
 fn tab_search_rect(state: &State<'_>, anchor: Rect) -> Rect {
     let w = dip(320.0);
     let rows = tab_search_matches(&state.tabs, &state.tab_search_query).len().max(1);
-    let h = dip(TAB_SEARCH_ROWS_Y) + rows as f32 * dip(MENU_ROW) + dip(8.0);
-    Rect { x: anchor.x.min(state.width - w - dip(8.0)).max(dip(8.0)), y: anchor.bottom() + dip(6.0), w, h }
+    let y = anchor.bottom() + dip(6.0);
+    let natural = dip(TAB_SEARCH_ROWS_Y) + rows as f32 * dip(MENU_ROW) + dip(8.0);
+    // The panel never runs past the window's bottom edge: with many
+    // tabs the uncapped height is taller than the window, and the
+    // lower rows would paint over the page outside the card and be
+    // unreachable. Rows past the cap are clipped (see
+    // `tab_search_rows_that_fit`); the filter narrows the list, as in
+    // Chromium, whose panel is likewise height-capped (it scrolls —
+    // scrolling needs a host-owned offset the frame does not have).
+    let h = natural.min((state.height - y - dip(8.0)).max(dip(TAB_SEARCH_ROWS_Y) + dip(8.0)));
+    Rect { x: anchor.x.min(state.width - w - dip(8.0)).max(dip(8.0)), y, w, h }
+}
+
+/// How many result rows fit inside the (possibly height-capped)
+/// tab-search panel. The painter and the hit test both clip to this,
+/// so a clipped row is neither painted nor clickable.
+fn tab_search_rows_that_fit(panel: Rect) -> usize {
+    let avail = panel.h - dip(TAB_SEARCH_ROWS_Y) - dip(8.0);
+    (avail / dip(MENU_ROW)).floor().max(0.0) as usize
 }
 
 /// The filter field at the panel's top: the single geometry source
@@ -2813,37 +2854,51 @@ fn paint_tab_search(pixels: &mut [u32], width: u32, height: u32, state: &State<'
             p.primary,
         );
     } else {
-        draw_text(
+        // The query is clipped to the pill and scrolls to keep the
+        // caret visible: it used to be drawn unclipped, so a long
+        // filter painted straight past the pill and the panel edge.
+        let query_w = text_width(state.fonts, &state.tab_search_query, UI_FONT);
+        let clip_right = input.right() - dip(10.0);
+        let scroll = caret_scroll(query_w + dip(2.0), clip_right - text_x);
+        draw_text_fade(
             pixels,
             width,
             height,
             state.fonts,
-            text_x,
+            text_x - scroll,
             text_baseline(cy, UI_FONT),
             UI_FONT,
             p.text,
             &state.tab_search_query,
+            text_x,
+            clip_right,
+            dip(8.0),
         );
-        let caret_x = text_x + text_width(state.fonts, &state.tab_search_query, UI_FONT);
-        fill_rect(pixels, width, height, caret_x, input.y + dip(7.0), dip(1.5).max(1.0), input.h - dip(14.0), p.primary);
+        let caret_x = text_x - scroll + query_w;
+        if caret_x < clip_right {
+            fill_rect(pixels, width, height, caret_x, input.y + dip(7.0), dip(1.5).max(1.0), input.h - dip(14.0), p.primary);
+        }
     }
     let matches = tab_search_matches(&state.tabs, &state.tab_search_query);
+    let visible = tab_search_rows_that_fit(rect);
     if matches.is_empty() {
-        let row = tab_search_row_rect(state, anchor, 0);
-        draw_text(
-            pixels,
-            width,
-            height,
-            state.fonts,
-            row.x + dip(16.0),
-            text_baseline(row.y + row.h / 2.0, MENU_FONT),
-            MENU_FONT,
-            p.text_secondary,
-            "No matching tabs",
-        );
+        if visible >= 1 {
+            let row = tab_search_row_rect(state, anchor, 0);
+            draw_text(
+                pixels,
+                width,
+                height,
+                state.fonts,
+                row.x + dip(16.0),
+                text_baseline(row.y + row.h / 2.0, MENU_FONT),
+                MENU_FONT,
+                p.text_secondary,
+                "No matching tabs",
+            );
+        }
         return;
     }
-    for (pos, &index) in matches.iter().enumerate() {
+    for (pos, &index) in matches.iter().take(visible).enumerate() {
         let tab = &state.tabs[index];
         let row = tab_search_row_rect(state, anchor, pos);
         if state.tab_search_sel == Some(pos) || row.contains(state.pointer.0, state.pointer.1) {
@@ -3099,7 +3154,8 @@ fn paint_downloads(pixels: &mut [u32], width: u32, height: u32, state: &State<'_
         for (action, cell) in cells {
             stroke_round(pixels, width, height, cell.x, cell.y, cell.w, cell.h, cell.h / 2.0, dip(1.0), p.divider);
             if cell.contains(state.pointer.0, state.pointer.1) {
-                fill_round_alpha(pixels, width, height, cell.x, cell.y, cell.w, cell.h, cell.h / 2.0, p.ink.0, p.ink.1);
+                let (ink, alpha) = if state.pressed { p.ink_pressed } else { p.ink };
+                fill_round_alpha(pixels, width, height, cell.x, cell.y, cell.w, cell.h, cell.h / 2.0, ink, alpha);
             }
             let label = action.label();
             let tw = text_width(state.fonts, label, UI_FONT);
@@ -3183,10 +3239,14 @@ fn paint_bookmark_editor(pixels: &mut [u32], width: u32, height: u32, state: &St
     let cy = field.y + field.h / 2.0;
     let text_left = field.x + dip(10.0);
     let text_right = field.right() - dip(10.0);
-    draw_text_fade(pixels, width, height, state.fonts, text_left, text_baseline(cy, MENU_FONT), MENU_FONT, p.text, &editor.name, text_left, text_right, dip(8.0));
+    // The name scrolls to keep its caret visible, like the omnibox:
+    // a long page title used to push the caret past the field's edge.
     let caret_text: String = editor.name.chars().take(editor.cursor).collect();
-    let caret = text_left + text_width(state.fonts, &caret_text, MENU_FONT);
-    if caret < text_right {
+    let caret_w = text_width(state.fonts, &caret_text, MENU_FONT);
+    let scroll = caret_scroll(caret_w + dip(2.0), text_right - text_left);
+    draw_text_fade(pixels, width, height, state.fonts, text_left - scroll, text_baseline(cy, MENU_FONT), MENU_FONT, p.text, &editor.name, text_left, text_right, dip(8.0));
+    let caret = text_left - scroll + caret_w;
+    if caret >= text_left && caret < text_right {
         fill_rect(pixels, width, height, caret.round(), (cy - dip(9.0)).round(), dip(1.0).max(1.0), dip(18.0), p.text);
     }
     // Folder row: the folder is a label in this build, not a picker.
@@ -3211,7 +3271,8 @@ fn paint_bookmark_editor(pixels: &mut [u32], width: u32, height: u32, state: &St
         } else {
             stroke_round(pixels, width, height, cell.x, cell.y, cell.w, cell.h, cell.h / 2.0, dip(1.0), p.divider);
             if cell.contains(state.pointer.0, state.pointer.1) {
-                fill_round_alpha(pixels, width, height, cell.x, cell.y, cell.w, cell.h, cell.h / 2.0, p.ink.0, p.ink.1);
+                let (ink, alpha) = if state.pressed { p.ink_pressed } else { p.ink };
+                fill_round_alpha(pixels, width, height, cell.x, cell.y, cell.w, cell.h, cell.h / 2.0, ink, alpha);
             }
         }
         let tw = text_width(state.fonts, label, UI_FONT);
@@ -3251,7 +3312,8 @@ fn paint_zoom_bubble(pixels: &mut [u32], width: u32, height: u32, state: &State<
         let b = Rect { x: cell.x + dip(2.0), y: cell.y + dip(1.0), w: cell.w - dip(4.0), h: cell.h - dip(2.0) };
         stroke_round(pixels, width, height, b.x, b.y, b.w, b.h, dip(6.0), dip(1.0), p.divider);
         if cell.contains(state.pointer.0, state.pointer.1) {
-            fill_round_alpha(pixels, width, height, b.x, b.y, b.w, b.h, dip(6.0), p.ink.0, p.ink.1);
+            let (ink, alpha) = if state.pressed { p.ink_pressed } else { p.ink };
+            fill_round_alpha(pixels, width, height, b.x, b.y, b.w, b.h, dip(6.0), ink, alpha);
         }
         let tw = text_width(state.fonts, glyph, UI_FONT);
         draw_text(pixels, width, height, state.fonts, cell.x + (cell.w - tw) / 2.0, text_baseline(cy, UI_FONT), UI_FONT, p.text, glyph);
@@ -3262,7 +3324,8 @@ fn paint_zoom_bubble(pixels: &mut [u32], width: u32, height: u32, state: &State<
     draw_text(pixels, width, height, state.fonts, mid - pw / 2.0, text_baseline(cy, UI_FONT), UI_FONT, p.text, &percent);
     let reset = cells[2];
     if reset.contains(state.pointer.0, state.pointer.1) {
-        fill_round_alpha(pixels, width, height, reset.x, reset.y, reset.w, reset.h, dip(6.0), p.ink.0, p.ink.1);
+        let (ink, alpha) = if state.pressed { p.ink_pressed } else { p.ink };
+        fill_round_alpha(pixels, width, height, reset.x, reset.y, reset.w, reset.h, dip(6.0), ink, alpha);
     }
     let tw = text_width(state.fonts, "Reset", UI_FONT);
     draw_text(pixels, width, height, state.fonts, reset.x + (reset.w - tw) / 2.0, text_baseline(cy, UI_FONT), UI_FONT, p.primary, "Reset");
@@ -3289,7 +3352,14 @@ fn clear_data_rect(state: &State<'_>) -> Rect {
         + CLEAR_TYPES.len() as f32 * dip(CLEAR_TYPE_H)
         + dip(CLEAR_BUTTONS_H);
     let x = ((state.width - w) / 2.0).max(dip(8.0));
-    let y = ((state.height - h) / 2.0).max(content_chrome(state) + dip(8.0));
+    // Centered, but never hanging off the bottom edge: in a window
+    // shorter than ~500 DIP the centered card's buttons used to paint
+    // past the window (and be unclickable). The card rises over the
+    // toolbar instead — it is a modal, and Chromium centers its
+    // dialogs over the whole window the same way.
+    let y = ((state.height - h) / 2.0)
+        .max(content_chrome(state) + dip(8.0))
+        .min((state.height - h - dip(8.0)).max(dip(8.0)));
     Rect { x, y, w, h }
 }
 
@@ -3370,7 +3440,8 @@ fn paint_clear_data(pixels: &mut [u32], width: u32, height: u32, state: &State<'
     let on_primary = if state.dark { rgb(0x06, 0x2E, 0x6F) } else { rgb(0xFF, 0xFF, 0xFF) };
     stroke_round(pixels, width, height, cancel.x, cancel.y, cancel.w, cancel.h, cancel.h / 2.0, dip(1.0), p.divider);
     if cancel.contains(state.pointer.0, state.pointer.1) {
-        fill_round_alpha(pixels, width, height, cancel.x, cancel.y, cancel.w, cancel.h, cancel.h / 2.0, p.ink.0, p.ink.1);
+        let (ink, alpha) = if state.pressed { p.ink_pressed } else { p.ink };
+        fill_round_alpha(pixels, width, height, cancel.x, cancel.y, cancel.w, cancel.h, cancel.h / 2.0, ink, alpha);
     }
     let tw = text_width(state.fonts, "Cancel", UI_FONT);
     draw_text(pixels, width, height, state.fonts, cancel.x + (cancel.w - tw) / 2.0, text_baseline(cancel.y + cancel.h / 2.0, UI_FONT), UI_FONT, p.primary, "Cancel");
@@ -3415,7 +3486,20 @@ fn paint_menu(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>, po
             if let Some(kind) = menu_icon(title) {
                 icons::blit(pixels, width, height, row.x + dip(16.0), (cy - icon / 2.0).round(), icon, kind, p.text_secondary);
             }
-            draw_text(pixels, width, height, state.fonts, row.x + dip(52.0), text_baseline(cy, MENU_FONT), MENU_FONT, p.text, title);
+            // The label fades before it can run under the shortcut,
+            // the submenu chevron or the Zoom controls — labels are
+            // host-fed (bookmark and history titles), so they can be
+            // arbitrarily long.
+            let title_right = if title == "Zoom" {
+                row.right() - dip(164.0) - dip(8.0)
+            } else if submenu {
+                row.right() - dip(36.0)
+            } else if !shortcut.is_empty() {
+                row.right() - dip(16.0) - text_width(state.fonts, shortcut, UI_FONT) - dip(8.0)
+            } else {
+                row.right() - dip(16.0)
+            };
+            draw_text_fade(pixels, width, height, state.fonts, row.x + dip(52.0), text_baseline(cy, MENU_FONT), MENU_FONT, p.text, title, row.x + dip(52.0), title_right, dip(12.0));
             if title == "Zoom" {
                 paint_zoom_controls(pixels, width, height, state, row, shortcut);
             } else if submenu {
@@ -3446,7 +3530,8 @@ fn paint_zoom_controls(pixels: &mut [u32], width: u32, height: u32, state: &Stat
             let b = Rect { x: cell.x + dip(2.0), y: cell.y + dip(1.0), w: cell.w - dip(4.0), h: cell.h - dip(2.0) };
             stroke_round(pixels, width, height, b.x, b.y, b.w, b.h, dip(6.0), dip(1.0), p.divider);
             if cell.contains(state.pointer.0, state.pointer.1) {
-                fill_round_alpha(pixels, width, height, b.x, b.y, b.w, b.h, dip(6.0), p.ink.0, p.ink.1);
+                let (ink, alpha) = if state.pressed { p.ink_pressed } else { p.ink };
+                fill_round_alpha(pixels, width, height, b.x, b.y, b.w, b.h, dip(6.0), ink, alpha);
             }
         }
         if index == 3 {
@@ -3493,7 +3578,15 @@ fn paint_submenu(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>,
             }
             let (title, shortcut) = label.split_once('\t').unwrap_or((label.as_str(), ""));
             let cy = row.y + row.h / 2.0;
-            draw_text(pixels, width, height, state.fonts, row.x + dip(16.0), text_baseline(cy, MENU_FONT), MENU_FONT, p.text, title);
+            // Submenu labels carry arbitrary page titles (History,
+            // Bookmarks): fade the label before it runs under the
+            // shortcut or past the card's edge.
+            let title_right = if shortcut.is_empty() {
+                row.right() - dip(16.0)
+            } else {
+                row.right() - dip(16.0) - text_width(state.fonts, shortcut, UI_FONT) - dip(8.0)
+            };
+            draw_text_fade(pixels, width, height, state.fonts, row.x + dip(16.0), text_baseline(cy, MENU_FONT), MENU_FONT, p.text, title, row.x + dip(16.0), title_right, dip(12.0));
             if !shortcut.is_empty() {
                 let sw = text_width(state.fonts, shortcut, UI_FONT);
                 draw_text(pixels, width, height, state.fonts, row.right() - dip(16.0) - sw, text_baseline(cy, UI_FONT), UI_FONT, p.text_secondary, shortcut);
@@ -3506,7 +3599,14 @@ fn paint_submenu(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>,
 fn submenu_rect(state: &State<'_>, parent: Rect, anchor: usize) -> Rect {
     let w = dip(280.0);
     let h = menu_block_height(&state.submenu_labels);
-    let y = parent.y + row_offset(&state.menu_labels, anchor);
+    let mut y = parent.y + row_offset(&state.menu_labels, anchor);
+    // A submenu summoned from a low parent row (Help sits near the
+    // app menu's bottom) would run off the window's bottom edge;
+    // shift it up to fit, as Chromium flips submenus vertically.
+    let max_y = (state.height - h - dip(8.0)).max(dip(TAB_H));
+    if y > max_y {
+        y = max_y;
+    }
     let x = if parent.x > w + dip(8.0) { parent.x - w + dip(4.0) } else { parent.right() - dip(4.0) };
     Rect { x, y, w, h }
 }
@@ -3541,10 +3641,16 @@ fn menu_hit(state: &State<'_>, x: f32, y: f32) -> Option<Hit> {
     if title == "Zoom" {
         let mut cursor = rect.right() - dip(164.0);
         let widths = [dip(28.0), dip(52.0), dip(28.0), dip(28.0)];
-        let kinds = [-1, 0, 1, 2];
+        // The percentage cell is a painted label, not a button (the
+        // painter gives it no border): it must stay inert here too,
+        // not fall into the Zoom(0) reset the bubble's Reset cell uses.
+        let kinds = [Some(-1), None, Some(1), Some(2)];
         for (width, kind) in widths.into_iter().zip(kinds) {
             if x >= cursor && x < cursor + width {
-                return Some(Hit::Zoom(kind));
+                return Some(match kind {
+                    Some(kind) => Hit::Zoom(kind),
+                    None => Hit::Panel,
+                });
             }
             cursor += width;
         }
@@ -3604,7 +3710,17 @@ fn menu_rect(state: &State<'_>, popup: Popup) -> Rect {
     match popup {
         Popup::App => {
             let tools = state_tools(state);
-            Rect { x: (tools.menu.right() - w).max(dip(8.0)), y: tools.menu.bottom() + dip(2.0), w, h }
+            let mut y = tools.menu.bottom() + dip(2.0);
+            // The full app menu is ~690 DIP tall: in a shorter window
+            // its bottom rows (Settings, Exit) would paint off-screen
+            // and be unreachable. Shift the card up so it fits, the
+            // way the context menu below clamps its origin. (Chromium
+            // caps the height and scrolls instead; scrolling needs a
+            // host-owned offset the frame does not have.)
+            if y + h > state.height - dip(8.0) {
+                y = (state.height - dip(8.0) - h).max(dip(8.0));
+            }
+            Rect { x: (tools.menu.right() - w).max(dip(8.0)), y, w, h }
         }
         Popup::Context => Rect {
             x: state.pointer.0.min(state.width - w - dip(8.0)).max(dip(8.0)),
@@ -3695,7 +3811,8 @@ fn paint_group_editor(pixels: &mut [u32], width: u32, height: u32, state: &State
         let b = group_button(card, index as u8);
         stroke_round(pixels, width, height, b.x, b.y, b.w, b.h, b.h / 2.0, dip(1.0), p.divider);
         if b.contains(state.pointer.0, state.pointer.1) {
-            fill_round_alpha(pixels, width, height, b.x, b.y, b.w, b.h, b.h / 2.0, p.ink.0, p.ink.1);
+            let (ink, alpha) = if state.pressed { p.ink_pressed } else { p.ink };
+            fill_round_alpha(pixels, width, height, b.x, b.y, b.w, b.h, b.h / 2.0, ink, alpha);
         }
         let tw = text_width(state.fonts, label, UI_FONT);
         draw_text(pixels, width, height, state.fonts, b.x + (b.w - tw) / 2.0, text_baseline(b.y + b.h / 2.0, UI_FONT), UI_FONT, p.primary, label);
@@ -3741,7 +3858,8 @@ fn paint_permission(pixels: &mut [u32], width: u32, height: u32, state: &State<'
             stroke_round(pixels, width, height, b.x, b.y, b.w, b.h, b.h / 2.0, dip(1.0), p.divider);
         }
         if b.contains(state.pointer.0, state.pointer.1) {
-            fill_round_alpha(pixels, width, height, b.x, b.y, b.w, b.h, b.h / 2.0, p.ink.0, p.ink.1);
+            let (ink, alpha) = if state.pressed { p.ink_pressed } else { p.ink };
+            fill_round_alpha(pixels, width, height, b.x, b.y, b.w, b.h, b.h / 2.0, ink, alpha);
         }
         let tw = text_width(state.fonts, label, MENU_FONT);
         let color = if allow { on_primary } else { p.primary };
@@ -4024,6 +4142,18 @@ fn text_lut(color: u32) -> &'static [u8; 256] {
 fn text_width(fonts: &FontBook, text: &str, size: f32) -> f32 {
     let size = snap(size, paint_scale()).max(1.0);
     fonts.shape(text, size, false, false, "").iter().map(|glyph| glyph.advance).sum()
+}
+
+/// Horizontal scroll offset (device px) for a single-line text field:
+/// how far the text must shift left so a caret at `caret` (px from the
+/// text's origin) stays inside a viewport `view` px wide. Zero while
+/// the caret fits — the common case paints exactly as an unscrolled
+/// field — and just enough to keep the caret at the right edge
+/// otherwise. Chromium's text fields scroll the same way; without it
+/// the caret of a long input is painted past the field's edge (and
+/// dropped), so the user types blind at the end of a long URL.
+fn caret_scroll(caret: f32, view: f32) -> f32 {
+    (caret - view).max(0.0)
 }
 
 fn blit_glyph(
@@ -5164,10 +5294,21 @@ mod tests {
         let start = tab_layout(1280.0, &state.tabs, 1.0, 0.0);
         let (ox, oy) = start.tabs[59].rect.center();
         assert_ne!(hit(&state, ox, oy), Hit::Tab(59));
-        // The scroll buttons flank the region.
+        // The scroll buttons flank the region. At the maximum offset
+        // the right button is at its end: it paints greyed and is
+        // inert, so the press falls through instead of scrolling
+        // nowhere (this assertion used to expect TabScroll(1) here,
+        // which contradicted the painted disabled state).
         let (lx, ly) = geom.scroll_btns[0].center();
         assert_eq!(hit(&state, lx, ly), Hit::TabScroll(-1));
         let (rx, ry) = geom.scroll_btns[1].center();
+        assert_ne!(hit(&state, rx, ry), Hit::TabScroll(1));
+        // At zero offset the mirror holds: left inert, right live.
+        state.tab_scroll = 0.0;
+        let start_geom = tab_layout(1280.0, &state.tabs, 1.0, 0.0);
+        let (lx, ly) = start_geom.scroll_btns[0].center();
+        assert_ne!(hit(&state, lx, ly), Hit::TabScroll(-1));
+        let (rx, ry) = start_geom.scroll_btns[1].center();
         assert_eq!(hit(&state, rx, ry), Hit::TabScroll(1));
     }
 
@@ -5237,6 +5378,105 @@ mod tests {
         state.tab_search_query = String::new();
         let (x, y) = row1.center();
         assert_eq!(hit(&state, x, y), Hit::Tab(1));
+    }
+
+    #[test]
+    fn tab_search_panel_caps_at_the_window_bottom() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1280.0, 400.0, false);
+        state.tabs = plain_tabs(40);
+        state.tab_search = true;
+        let search = tab_layout(1280.0, &state.tabs, 1.0, 0.0).search;
+        let panel = tab_search_rect(&state, search);
+        // Forty rows would run ~900 DIP past the bottom of a 400-DIP
+        // window; the panel stops at the window's edge instead.
+        assert!(panel.y + panel.h <= 400.0 - dip(8.0) + 0.5, "panel bottom {}", panel.y + panel.h);
+        let visible = tab_search_rows_that_fit(panel);
+        assert!(visible > 0 && visible < 40);
+        // The last visible row still hits its tab...
+        let row = tab_search_row_rect(&state, search, visible - 1);
+        let (x, y) = row.center();
+        assert_eq!(hit(&state, x, y), Hit::Tab(visible - 1));
+        // ...and the first clipped row is not clickable as a tab.
+        let below = tab_search_row_rect(&state, search, visible);
+        let (x, y) = below.center();
+        assert_ne!(hit(&state, x, y), Hit::Tab(visible));
+    }
+
+    #[test]
+    fn app_menu_shifts_up_to_fit_a_shorter_window() {
+        let fonts = FontBook::bundled();
+        let mut labels: Vec<String> = (0..19).map(|i| format!("Item {i}")).collect();
+        labels.insert(3, String::new());
+        labels.insert(9, String::new());
+        let mut state = test_state(&fonts, 1280.0, 800.0, false);
+        state.menu_labels = labels;
+        let tall = menu_rect(&state, Popup::App);
+        assert!(tall.y + tall.h <= 800.0);
+        // In a 660-DIP window the unshifted card (~650 DIP tall)
+        // would end past the bottom edge, taking Settings and Exit
+        // off-screen; the rect shifts up so it fits exactly.
+        state.height = 660.0;
+        let short = menu_rect(&state, Popup::App);
+        assert_eq!(short.h, tall.h);
+        assert!(short.y < tall.y, "menu did not shift up");
+        assert!(short.y + short.h <= 660.0 - dip(8.0) + 0.5, "menu bottom {}", short.y + short.h);
+    }
+
+    #[test]
+    fn submenu_shifts_up_to_fit_the_window() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1280.0, 800.0, false);
+        state.menu_labels = vec!["New tab".into(), "Help".into()];
+        state.submenu_labels = (0..12).map(|i| format!("Topic {i}")).collect();
+        // A parent menu sitting low in the window: the unclamped
+        // submenu would end ~340 DIP past the bottom edge.
+        let parent = Rect { x: 900.0, y: 700.0, w: dip(360.0), h: dip(200.0) };
+        let sub = submenu_rect(&state, parent, 1);
+        assert!(sub.y + sub.h <= 800.0 - dip(8.0) + 0.5, "submenu bottom {}", sub.y + sub.h);
+    }
+
+    #[test]
+    fn clear_data_dialog_fits_a_short_window() {
+        let fonts = FontBook::bundled();
+        let state = test_state(&fonts, 1280.0, 800.0, false);
+        let tall = clear_data_rect(&state);
+        assert!(tall.y + tall.h <= 800.0);
+        // At 500 DIP the centered card used to end below the window,
+        // its buttons unclickable; now it rises to fit.
+        let state = test_state(&fonts, 1280.0, 500.0, false);
+        let short = clear_data_rect(&state);
+        assert!(short.y + short.h <= 500.0 - dip(8.0) + 0.5, "dialog bottom {}", short.y + short.h);
+    }
+
+    #[test]
+    fn menu_zoom_percent_cell_is_inert() {
+        let fonts = FontBook::bundled();
+        let mut state = test_state(&fonts, 1280.0, 800.0, false);
+        state.menu = Some(Popup::App);
+        state.menu_labels = vec!["Zoom\t100%".into()];
+        let rect = menu_rect(&state, Popup::App);
+        let row_y = rect.y + dip(8.0) + dip(16.0);
+        // The percentage is a painted label with no border: pressing
+        // it must not reset the zoom (Hit::Zoom(0) is the bubble's
+        // Reset), so it swallows the press as panel background.
+        let percent_x = rect.right() - dip(164.0) + dip(28.0) + dip(26.0);
+        assert_eq!(hit(&state, percent_x, row_y), Hit::Panel);
+        // The bordered neighbours still work.
+        let minus_x = rect.right() - dip(164.0) + dip(14.0);
+        assert_eq!(hit(&state, minus_x, row_y), Hit::Zoom(-1));
+        let plus_x = rect.right() - dip(164.0) + dip(80.0) + dip(14.0);
+        assert_eq!(hit(&state, plus_x, row_y), Hit::Zoom(1));
+    }
+
+    #[test]
+    fn caret_scroll_keeps_the_caret_in_view() {
+        // Short text never scrolls.
+        assert_eq!(caret_scroll(0.0, 100.0), 0.0);
+        assert_eq!(caret_scroll(100.0, 100.0), 0.0);
+        // Past the right edge the text shifts just enough to keep the
+        // caret at the edge.
+        assert_eq!(caret_scroll(250.0, 100.0), 150.0);
     }
 
     #[test]
