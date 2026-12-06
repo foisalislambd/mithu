@@ -3551,6 +3551,15 @@ fn menu_index_at(labels: &[String], dy: f32) -> Option<usize> {
 fn menu_icon(label: &str) -> Option<Kind> {
     Some(match label {
         "New tab" => Kind::NewTabPage,
+        "New window" => Kind::NewWindow,
+        "New private window" => Kind::PrivateWindow,
+        "Passwords and autofill" => Kind::Key,
+        "Tab groups" => Kind::TabGroups,
+        "Delete browsing data" => Kind::Trash,
+        "Print" => Kind::Print,
+        "Translate" => Kind::Translate,
+        "Save and share" => Kind::Share,
+        "Help" => Kind::Help,
         "History" => Kind::History,
         "Downloads" => Kind::Download,
         "Settings" => Kind::Settings,
