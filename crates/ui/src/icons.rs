@@ -48,6 +48,24 @@ pub enum Kind {
     Folder,
     NewTabPage,
     Restore,
+    /// App-window glyph for "New window" menu rows.
+    NewWindow,
+    /// Eye-off glyph for "New private window" menu rows.
+    PrivateWindow,
+    /// Key glyph for "Passwords and autofill" menu rows.
+    Key,
+    /// Grid glyph for "Tab groups" menu rows.
+    TabGroups,
+    /// Trash glyph for "Delete browsing data" menu rows.
+    Trash,
+    /// Printer glyph for "Print" menu rows.
+    Print,
+    /// Languages glyph for "Translate" menu rows.
+    Translate,
+    /// Share glyph for "Save and share" menu rows.
+    Share,
+    /// Question-mark glyph for "Help" menu rows.
+    Help,
 }
 
 pub fn blit(
@@ -175,6 +193,15 @@ impl Kind {
             Kind::Info => include_str!("../icons/lucide/info.svg"),
             Kind::Folder => include_str!("../icons/lucide/folder.svg"),
             Kind::NewTabPage => include_str!("../icons/lucide/square-plus.svg"),
+            Kind::NewWindow => include_str!("../icons/lucide/app-window.svg"),
+            Kind::PrivateWindow => include_str!("../icons/lucide/eye-off.svg"),
+            Kind::Key => include_str!("../icons/lucide/key-round.svg"),
+            Kind::TabGroups => include_str!("../icons/lucide/layout-grid.svg"),
+            Kind::Trash => include_str!("../icons/lucide/trash-2.svg"),
+            Kind::Print => include_str!("../icons/lucide/printer.svg"),
+            Kind::Translate => include_str!("../icons/lucide/languages.svg"),
+            Kind::Share => include_str!("../icons/lucide/share.svg"),
+            Kind::Help => include_str!("../icons/lucide/circle-question-mark.svg"),
         }
     }
 }
