@@ -14,14 +14,25 @@
 //! - Touch targets are 48 DIP (the Material minimum Chrome's Android
 //!   buttons use); toolbar icons are 24 DIP.
 //! - The overflow menu is a card anchored under the toolbar's right
-//!   edge: an icon action row (forward, reload, bookmark, page info)
-//!   over 48 DIP list rows.
+//!   edge: an icon action row (forward, bookmark, download page, page
+//!   info, reload — Chrome's Android main-menu icon row, in its order)
+//!   over 48 DIP list rows grouped the way the reference groups them,
+//!   with a divider between groups.
+//! - The toolbar is a scroll-aware browser control: the shell feeds
+//!   content scroll into [`State::toolbar_hidden`] and the bar
+//!   translates off the top as the page scrolls down, snapping back or
+//!   away when the gesture settles — the reference's browser-controls
+//!   behaviour, modelled as state the host drives.
 //! - Tabs open in a full-screen **tab switcher**: a two-column grid of
 //!   cards (title bar with favicon and close button over a thumbnail
-//!   area), the layout the reference uses on phones.
+//!   area), the layout the reference uses on phones. Normal and
+//!   private tabs live in two separate lists behind a mode toggle,
+//!   and the private list always paints dark, as the reference's
+//!   incognito switcher does.
 //! - While the omnibox is focused it expands across the toolbar (the
-//!   tab and menu buttons hide, a back arrow leaves editing) and the
-//!   suggestion dropdown hangs under the toolbar.
+//!   tab and menu buttons hide; a search glyph leads the pill and a
+//!   clear button trails it while there is text) and the suggestion
+//!   dropdown hangs full-width under the toolbar in 60 DIP rows.
 //! - A 3 DIP progress line sits at the top of the page while loading.
 //!
 //! The internal new-tab document is the shared `mithu://newtab` page in
@@ -56,6 +67,12 @@ const PROGRESS_H: f32 = 3.0;
 /// Overflow menu row height and its top icon-row height.
 const MENU_ROW: f32 = 48.0;
 const MENU_ICON_ROW_H: f32 = 52.0;
+/// The slot a group divider occupies in the overflow menu: a 1 DIP
+/// rule with 8 DIP of air on each side, as in the reference's menu.
+const MENU_DIVIDER_H: f32 = 17.0;
+/// Omnibox suggestion row height. The reference uses one 60 DIP row
+/// (`omnibox_suggestion_height`) for one- and two-line rows alike.
+const SUGGESTION_ROW: f32 = 60.0;
 /// Card corner radius for the menu and the suggestion dropdown.
 const CARD_RADIUS: f32 = 16.0;
 /// Tab-switcher geometry: page padding, column gap, card title bar.
@@ -188,8 +205,8 @@ pub struct TabPaint {
     pub title: String,
     pub url: String,
     pub favicon: Option<(u32, u32, Vec<u8>)>,
-    /// Private (incognito-equivalent) tab: the switcher groups these
-    /// after the normal tabs, as the reference does.
+    /// Private (incognito-equivalent) tab: the switcher keeps these in
+    /// their own list behind the mode toggle, as the reference does.
     pub private: bool,
 }
 
@@ -219,8 +236,16 @@ pub struct State<'a> {
     pub menu_open: bool,
     /// The "Desktop site" menu checkbox state.
     pub desktop_site: bool,
+    /// How much of the toolbar is currently scrolled off the top, in
+    /// DIP (0 = fully shown, [`TOOLBAR_H`] = fully hidden). The host
+    /// moves this with content scroll and snaps it at gesture end; it
+    /// is ignored (the bar shows) while the omnibox is focused or the
+    /// menu is open, matching the reference's forced-shown states.
+    pub toolbar_hidden: f32,
     /// The tab switcher covers the screen.
     pub switcher: bool,
+    /// The switcher is showing the private list (its mode toggle).
+    pub switcher_private: bool,
     /// Switcher grid scroll offset (DIP), owned by the host.
     pub switcher_scroll: f32,
     pub pointer: (f32, f32),
@@ -233,7 +258,7 @@ pub struct State<'a> {
     pub lite: bool,
 }
 
-/// Overflow-menu entries. The first four are the sheet's icon row; the
+/// Overflow-menu entries. The first five are the sheet's icon row; the
 /// rest are list rows (see [`menu_items`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MenuAction {
@@ -241,6 +266,7 @@ pub enum MenuAction {
     Reload,
     Star,
     PageInfo,
+    DownloadPage,
     NewTab,
     PrivateTab,
     History,
@@ -254,53 +280,112 @@ pub enum MenuAction {
     Help,
 }
 
-/// The sheet's top icon row, in order. Forward disables in place when
-/// there is nowhere to go, like the reference.
-pub const MENU_ICON_ROW: [MenuAction; 4] = [
+/// The sheet's top icon row, in the reference's order (Chrome for
+/// Android's main menu: forward, bookmark this page, download page,
+/// page info, reload). Forward disables in place when there is
+/// nowhere to go, and reload becomes stop while a page loads.
+pub const MENU_ICON_ROW: [MenuAction; 5] = [
     MenuAction::Forward,
-    MenuAction::Reload,
     MenuAction::Star,
+    MenuAction::DownloadPage,
     MenuAction::PageInfo,
+    MenuAction::Reload,
 ];
 
-/// The sheet's list rows for an edition: `(action, label, icon)`. Lite
+/// The sheet's list rows for an edition, grouped the way the
+/// reference's main menu groups them: tab creation, then library
+/// pages, then page actions, then browser-level entries, with a
+/// divider between groups. `(action, label, icon)` per row. Lite
 /// keeps the essentials (tabs, history, downloads, bookmarks, share,
-/// find, settings, help); the full edition adds private tabs, the
-/// home-screen shortcut, and the desktop-site toggle.
-pub fn menu_items(lite: bool) -> Vec<(MenuAction, &'static str, Option<Kind>)> {
-    let mut items = vec![
-        (MenuAction::NewTab, "New tab", Some(Kind::Plus)),
-        (MenuAction::PrivateTab, "New private tab", None),
-        (MenuAction::History, "History", Some(Kind::History)),
-        (MenuAction::Downloads, "Downloads", Some(Kind::Download)),
-        (MenuAction::Bookmarks, "Bookmarks", Some(Kind::Folder)),
-        (MenuAction::Share, "Share", None),
-        (MenuAction::Find, "Find in page", Some(Kind::Search)),
-        (MenuAction::AddToHome, "Add to Home screen", None),
-        (MenuAction::DesktopSite, "Desktop site", None),
-        (MenuAction::Settings, "Settings", Some(Kind::Settings)),
-        (MenuAction::Help, "Help & feedback", None),
+/// find, settings, help) in the same relative order and grouping; the
+/// full edition adds private tabs, the home-screen shortcut, and the
+/// desktop-site toggle.
+fn menu_groups(lite: bool) -> Vec<Vec<(MenuAction, &'static str, Option<Kind>)>> {
+    let mut groups = vec![
+        vec![
+            (MenuAction::NewTab, "New tab", Some(Kind::Plus)),
+            (
+                MenuAction::PrivateTab,
+                "New private tab",
+                Some(Kind::PrivateWindow),
+            ),
+        ],
+        vec![
+            (MenuAction::History, "History", Some(Kind::History)),
+            (MenuAction::Downloads, "Downloads", Some(Kind::Download)),
+            (
+                MenuAction::Bookmarks,
+                "Bookmarks",
+                Some(Kind::StarFilled),
+            ),
+        ],
+        vec![
+            (MenuAction::Share, "Share", Some(Kind::Share)),
+            (MenuAction::Find, "Find in page", Some(Kind::Search)),
+            (MenuAction::AddToHome, "Add to Home screen", Some(Kind::Home)),
+            (MenuAction::DesktopSite, "Desktop site", None),
+        ],
+        vec![
+            (MenuAction::Settings, "Settings", Some(Kind::Settings)),
+            (MenuAction::Help, "Help & feedback", Some(Kind::Help)),
+        ],
     ];
     if lite {
-        items.retain(|(action, _, _)| {
-            !matches!(
-                action,
-                MenuAction::PrivateTab | MenuAction::AddToHome | MenuAction::DesktopSite
-            )
-        });
+        for group in &mut groups {
+            group.retain(|(action, _, _)| {
+                !matches!(
+                    action,
+                    MenuAction::PrivateTab | MenuAction::AddToHome | MenuAction::DesktopSite
+                )
+            });
+        }
+        groups.retain(|group| !group.is_empty());
     }
-    items
+    groups
+}
+
+/// The sheet's list rows for an edition, flattened in display order.
+pub fn menu_items(lite: bool) -> Vec<(MenuAction, &'static str, Option<Kind>)> {
+    menu_groups(lite).into_iter().flatten().collect()
+}
+
+/// One vertical slot in the sheet below the icon row: a list row (by
+/// index into [`menu_items`]) or a group divider.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MenuSlot {
+    Item(usize),
+    Divider,
+}
+
+fn menu_slots(lite: bool) -> Vec<MenuSlot> {
+    let mut slots = Vec::new();
+    let mut index = 0;
+    for (group_index, group) in menu_groups(lite).iter().enumerate() {
+        if group_index > 0 {
+            slots.push(MenuSlot::Divider);
+        }
+        for _ in group {
+            slots.push(MenuSlot::Item(index));
+            index += 1;
+        }
+    }
+    slots
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hit {
     /// The omnibox pill: focus it (or keep editing).
     Omnibox,
-    /// The back arrow inside the focused omnibox: leave editing.
+    /// Leave omnibox editing: the system Back button, or a tap on the
+    /// page while the omnibox is focused.
     Unfocus,
+    /// The clear (×) button at the focused pill's trailing edge:
+    /// empty the edit buffer and keep editing.
+    ClearText,
     /// The security chip inside the pill.
     PageInfo,
-    /// The stop/reload glyph shown in the pill while loading.
+    /// Reload the page (from the menu's icon row, where it becomes
+    /// stop while a page loads).
     Reload,
     /// The tab-count button: open the switcher.
     TabSwitcher,
@@ -312,15 +397,42 @@ pub enum Hit {
     SwitcherClose,
     /// The switcher's new-tab (+) button.
     NewTab,
+    /// The switcher's mode toggle: show this list (true = private).
+    SwitcherMode(bool),
     Tab(usize),
     CloseTab(usize),
     Content,
     None,
 }
 
-/// Device-pixel height of the toolbar band: where page content starts.
+/// Device-pixel height of the toolbar band at full size: the most
+/// page content ever has to clear.
 pub fn top_inset(scale: f32) -> f32 {
     snap(TOOLBAR_H, unit(scale))
+}
+
+/// How far the toolbar is actually scrolled off in this state, in
+/// DIP: zero while the omnibox is focused or the menu is open (the
+/// reference forces its controls shown in those states).
+fn bar_shift(state: &State<'_>) -> f32 {
+    if state.omnibox_focused || state.menu_open {
+        0.0
+    } else {
+        state.toolbar_hidden.clamp(0.0, TOOLBAR_H)
+    }
+}
+
+/// The toolbar band's bottom edge in this state, in DIP: where page
+/// content currently starts.
+fn bar_bottom(state: &State<'_>) -> f32 {
+    TOOLBAR_H - bar_shift(state)
+}
+
+/// Device-pixel height of the *visible* toolbar band in this state:
+/// where page content currently starts. Hosts that scroll content
+/// under the bar use this to pad the top of the page.
+pub fn visible_top_inset(state: &State<'_>) -> f32 {
+    snap(bar_bottom(state), unit(state.scale))
 }
 
 // Layout: single source of truth for paint and hit-testing. All values
@@ -335,7 +447,8 @@ struct Bar {
 
 fn bar_layout(state: &State<'_>) -> Bar {
     let w = state.width;
-    let y = (TOOLBAR_H - OMNIBOX_H) / 2.0;
+    let shift = bar_shift(state);
+    let y = (TOOLBAR_H - OMNIBOX_H) / 2.0 - shift;
     if state.omnibox_focused {
         let pill = Rect {
             x: BAR_MARGIN,
@@ -367,13 +480,13 @@ fn bar_layout(state: &State<'_>) -> Bar {
     }
     let menu_button = Rect {
         x: w - TOUCH,
-        y: (TOOLBAR_H - TOUCH) / 2.0,
+        y: (TOOLBAR_H - TOUCH) / 2.0 - shift,
         w: TOUCH,
         h: TOUCH,
     };
     let tabs_button = Rect {
         x: w - 2.0 * TOUCH,
-        y: (TOOLBAR_H - TOUCH) / 2.0,
+        y: (TOOLBAR_H - TOUCH) / 2.0 - shift,
         w: TOUCH,
         h: TOUCH,
     };
@@ -396,14 +509,35 @@ fn bar_layout(state: &State<'_>) -> Bar {
     }
 }
 
+/// The focused pill's clear (×) slot: a touch target at the pill's
+/// trailing edge, present only while editing with text in the buffer.
+fn clear_button_rect(state: &State<'_>, bar: &Bar) -> Option<Rect> {
+    if state.omnibox_focused && !state.omnibox.is_empty() {
+        Some(Rect {
+            x: bar.pill.right() - TOUCH,
+            y: bar.pill.y,
+            w: TOUCH,
+            h: bar.pill.h,
+        })
+    } else {
+        None
+    }
+}
+
 fn menu_rect(state: &State<'_>) -> Rect {
     let w = (state.width - 16.0).min(344.0).max(0.0);
-    let rows = menu_items(state.lite).len() as f32;
+    let slots: f32 = menu_slots(state.lite)
+        .iter()
+        .map(|slot| match slot {
+            MenuSlot::Item(_) => MENU_ROW,
+            MenuSlot::Divider => MENU_DIVIDER_H,
+        })
+        .sum();
     Rect {
         x: (state.width - 8.0 - w).max(0.0),
-        y: TOOLBAR_H + 8.0,
+        y: bar_bottom(state) + 8.0,
         w,
-        h: MENU_ICON_ROW_H + rows * MENU_ROW + 9.0,
+        h: MENU_ICON_ROW_H + slots + 9.0,
     }
 }
 
@@ -418,57 +552,112 @@ fn menu_icon_rect(state: &State<'_>, index: usize) -> Rect {
     }
 }
 
-fn menu_row_rect(state: &State<'_>, index: usize) -> Rect {
+/// The rect of one sheet slot (a list row or a divider), by position
+/// in the slot list.
+fn menu_slot_rect(state: &State<'_>, slot_index: usize) -> Rect {
     let sheet = menu_rect(state);
+    let mut y = sheet.y + MENU_ICON_ROW_H + 1.0;
+    for (position, slot) in menu_slots(state.lite).iter().enumerate() {
+        let h = match slot {
+            MenuSlot::Item(_) => MENU_ROW,
+            MenuSlot::Divider => MENU_DIVIDER_H,
+        };
+        if position == slot_index {
+            return Rect {
+                x: sheet.x,
+                y,
+                w: sheet.w,
+                h,
+            };
+        }
+        y += h;
+    }
     Rect {
         x: sheet.x,
-        y: sheet.y + MENU_ICON_ROW_H + 1.0 + index as f32 * MENU_ROW,
+        y,
         w: sheet.w,
-        h: MENU_ROW,
+        h: 0.0,
+    }
+}
+
+fn menu_row_rect(state: &State<'_>, index: usize) -> Rect {
+    let sheet = menu_rect(state);
+    let mut y = sheet.y + MENU_ICON_ROW_H + 1.0;
+    for slot in menu_slots(state.lite) {
+        match slot {
+            MenuSlot::Item(item) if item == index => {
+                return Rect {
+                    x: sheet.x,
+                    y,
+                    w: sheet.w,
+                    h: MENU_ROW,
+                };
+            }
+            MenuSlot::Item(_) => y += MENU_ROW,
+            MenuSlot::Divider => y += MENU_DIVIDER_H,
+        }
+    }
+    Rect {
+        x: sheet.x,
+        y,
+        w: sheet.w,
+        h: 0.0,
     }
 }
 
 fn suggestions_rect(state: &State<'_>) -> Rect {
-    let rows: f32 = state
-        .suggestions
-        .iter()
-        .map(|row| if row.two_line_mobile() { 64.0 } else { 52.0 })
-        .sum();
+    // Full-width and attached to the toolbar's bottom edge, the way
+    // the reference's dropdown meets the bar (no floating card gap).
     Rect {
-        x: BAR_MARGIN,
-        y: TOOLBAR_H + 4.0,
-        w: (state.width - 2.0 * BAR_MARGIN).max(0.0),
-        h: rows,
+        x: 0.0,
+        y: bar_bottom(state),
+        w: state.width.max(0.0),
+        h: state.suggestions.len() as f32 * SUGGESTION_ROW,
     }
 }
 
 fn suggestion_row_rect(state: &State<'_>, index: usize) -> Rect {
     let card = suggestions_rect(state);
-    let mut y = card.y;
-    for row in state.suggestions.iter().take(index) {
-        y += if row.two_line_mobile() { 64.0 } else { 52.0 };
-    }
-    let h = state
-        .suggestions
-        .get(index)
-        .map(|row| if row.two_line_mobile() { 64.0 } else { 52.0 })
-        .unwrap_or(0.0);
     Rect {
         x: card.x,
-        y,
+        y: card.y + index as f32 * SUGGESTION_ROW,
         w: card.w,
-        h,
+        h: if index < state.suggestions.len() {
+            SUGGESTION_ROW
+        } else {
+            0.0
+        },
     }
 }
 
-/// Switcher header height (title + new-tab + close).
+/// Switcher header height (mode toggle + new-tab + close).
 const SWITCHER_HEADER: f32 = 56.0;
+
+/// The global indices of the tabs in the switcher's current list:
+/// the reference keeps normal and private tabs in separate lists, so
+/// the grid only ever shows one kind at a time.
+fn visible_tabs(state: &State<'_>) -> Vec<usize> {
+    state
+        .tabs
+        .iter()
+        .enumerate()
+        .filter(|(_, tab)| tab.private == state.switcher_private)
+        .map(|(index, _)| index)
+        .collect()
+}
 
 fn switcher_card_size(state: &State<'_>) -> (f32, f32) {
     let col = ((state.width - 2.0 * GRID_PAD - GRID_GAP) / 2.0).max(0.0);
-    (col, CARD_TITLE_H + col * 0.72)
+    // Card = title bar + thumbnail + bottom inset. The thumbnail
+    // follows the reference's portrait grid thumbnail aspect (width /
+    // height = 0.85) inside 8 DIP side insets.
+    let thumb_w = (col - 16.0).max(0.0);
+    let thumb_h = thumb_w / 0.85;
+    (col, CARD_TITLE_H + thumb_h + 8.0)
 }
 
+/// The card rect for the tab at *visible position* `index` in the
+/// current switcher list (see [`visible_tabs`]).
 fn switcher_card_rect(state: &State<'_>, index: usize) -> Rect {
     let (col_w, card_h) = switcher_card_size(state);
     let (col, row) = ((index % 2) as f32, (index / 2) as f32);
@@ -477,6 +666,28 @@ fn switcher_card_rect(state: &State<'_>, index: usize) -> Rect {
         y: SWITCHER_HEADER + GRID_PAD + row * (card_h + GRID_GAP) - state.switcher_scroll,
         w: col_w,
         h: card_h,
+    }
+}
+
+/// The switcher mode toggle: a two-segment pill at the header's left,
+/// one segment per list (normal, private).
+fn switcher_toggle_rect(state: &State<'_>) -> Rect {
+    let _ = state;
+    Rect {
+        x: GRID_PAD,
+        y: (SWITCHER_HEADER - 40.0) / 2.0,
+        w: 112.0,
+        h: 40.0,
+    }
+}
+
+fn switcher_toggle_segment(state: &State<'_>, private: bool) -> Rect {
+    let pill = switcher_toggle_rect(state);
+    Rect {
+        x: if private { pill.x + pill.w / 2.0 } else { pill.x },
+        y: pill.y,
+        w: pill.w / 2.0,
+        h: pill.h,
     }
 }
 
@@ -516,19 +727,27 @@ impl SuggestionShape for Suggestion {
 pub fn paint(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     begin_paint(state);
     if state.switcher {
+        // The private list paints dark even in a light theme, like
+        // the reference's incognito switcher.
+        if state.switcher_private {
+            PAINT_DARK.set(true);
+        }
         paint_switcher(pixels, width, height, state);
+        PAINT_DARK.set(state.dark);
         return;
     }
     let p = pal();
     let w = state.width;
+    let bottom = bar_bottom(state);
 
-    // Toolbar band and the separator under it.
+    // Toolbar band, translated up by the scrolled-off amount, and the
+    // separator at its visible bottom edge.
     fill_rect(
         pixels,
         width,
         height,
         0.0,
-        0.0,
+        -dip(bar_shift(state)),
         w,
         dip(TOOLBAR_H),
         p.toolbar,
@@ -538,7 +757,7 @@ pub fn paint(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
         width,
         height,
         0.0,
-        dip(TOOLBAR_H) - 1.0,
+        dip(bottom) - 1.0,
         w,
         1.0,
         p.content_separator,
@@ -551,7 +770,7 @@ pub fn paint(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
             width,
             height,
             0.0,
-            dip(TOOLBAR_H),
+            dip(bottom),
             done,
             dip(PROGRESS_H),
             p.primary,
@@ -620,8 +839,14 @@ fn paint_omnibox(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>,
         );
     }
 
-    let (cx, cy) = (dip(bar.chip.x + TOUCH / 2.0), dip(TOOLBAR_H / 2.0));
+    let (cx, cy) = (
+        dip(bar.chip.x + TOUCH / 2.0),
+        dip(bar.chip.y + bar.chip.h / 2.0),
+    );
     if state.omnibox_focused {
+        // The reference leads the focused pill with the search glyph
+        // (its engine icon slot), not a back arrow: leaving editing is
+        // the system Back button's job, or a tap on the page.
         centered_icon(
             pixels,
             width,
@@ -629,7 +854,7 @@ fn paint_omnibox(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>,
             cx,
             cy,
             dip(ICON),
-            Kind::Back,
+            Kind::Search,
             p.text_secondary,
         );
     } else {
@@ -654,26 +879,29 @@ fn paint_omnibox(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>,
         );
     }
 
-    // Trailing stop/reload while a page loads.
-    let text_right = if state.loading && !state.omnibox_focused {
-        let (tx, ty) = (pill.right() - dip(TOUCH / 2.0), dip(TOOLBAR_H / 2.0));
+    // Trailing edge of the pill: while editing with text present, the
+    // reference shows a clear (×) button there. (Stopping a load lives
+    // in the menu's icon row, where reload becomes stop; the pill
+    // itself carries no stop glyph.)
+    let clear = clear_button_rect(state, bar);
+    let text_right = if let Some(rect) = clear {
         centered_icon(
             pixels,
             width,
             height,
-            tx,
-            ty,
+            dip(rect.x + rect.w / 2.0),
+            dip(rect.y + rect.h / 2.0),
             dip(20.0),
-            Kind::Stop,
+            Kind::Close,
             p.text_secondary,
         );
-        pill.right() - dip(TOUCH)
+        dip(rect.x)
     } else {
         pill.right() - dip(12.0)
     };
 
     let text_x = dip(bar.chip.x + TOUCH);
-    let center_y = dip(TOOLBAR_H / 2.0);
+    let center_y = dip(bar.pill.y + bar.pill.h / 2.0);
     let size = dip(OMNIBOX_FONT);
     let max_w = (text_right - text_x).max(0.0);
     if state.omnibox_focused {
@@ -754,7 +982,7 @@ fn paint_tabs_button(pixels: &mut [u32], width: u32, height: u32, state: &State<
             height,
             dip(cx),
             dip(cy),
-            dip(20.0),
+            dip(TOUCH / 2.0),
             ink,
             alpha,
         );
@@ -809,7 +1037,7 @@ fn icon_button(
             height,
             dip(cx),
             dip(cy),
-            dip(20.0),
+            dip(TOUCH / 2.0),
             ink,
             alpha,
         );
@@ -862,7 +1090,32 @@ fn paint_suggestions(pixels: &mut [u32], width: u32, height: u32, state: &State<
         w: dip(card.w),
         h: dip(card.h),
     };
-    elevated(pixels, width, height, card, dip(CARD_RADIUS), p.popup);
+    // The dropdown meets the toolbar flush: shadow all around, but
+    // the body is built from a square-topped rect over a rounded
+    // strip, so the top corners stay square and only the bottom
+    // corners take the card radius.
+    shadow(pixels, width, height, card, dip(CARD_RADIUS));
+    fill_rect(
+        pixels,
+        width,
+        height,
+        card.x,
+        card.y,
+        card.w,
+        (card.h - dip(CARD_RADIUS)).max(0.0),
+        p.popup,
+    );
+    fill_round(
+        pixels,
+        width,
+        height,
+        card.x,
+        card.y + card.h - dip(2.0 * CARD_RADIUS),
+        card.w,
+        dip(2.0 * CARD_RADIUS),
+        dip(CARD_RADIUS),
+        p.popup,
+    );
     for (index, row) in state.suggestions.iter().enumerate() {
         let rect = suggestion_row_rect(state, index);
         if state.suggestion == Some(index) {
@@ -877,25 +1130,39 @@ fn paint_suggestions(pixels: &mut [u32], width: u32, height: u32, state: &State<
                 dip(8.0),
                 p.tonal,
             );
+        } else if state.pressed && rect.contains(state.pointer.0, state.pointer.1) {
+            let (ink, alpha) = p.ink_pressed;
+            fill_round_alpha(
+                pixels,
+                width,
+                height,
+                dip(rect.x) + dip(4.0),
+                dip(rect.y) + dip(2.0),
+                dip(rect.w) - dip(8.0),
+                dip(rect.h) - dip(4.0),
+                dip(8.0),
+                ink,
+                alpha,
+            );
         }
         let kind = match row.kind {
             SuggestionKind::History => Kind::History,
             SuggestionKind::Bookmark => Kind::StarFilled,
             SuggestionKind::Search => Kind::Search,
         };
-        let (cx, cy) = (dip(rect.x + 28.0), dip(rect.y + rect.h / 2.0));
+        let (cx, cy) = (dip(rect.x + 30.0), dip(rect.y + rect.h / 2.0));
         centered_icon(
             pixels,
             width,
             height,
             cx,
             cy,
-            dip(20.0),
+            dip(24.0),
             kind,
             p.text_secondary,
         );
-        let text_x = dip(rect.x + 56.0);
-        let max_w = dip(rect.w - 56.0 - 12.0);
+        let text_x = dip(rect.x + 60.0);
+        let max_w = dip(rect.w - 60.0 - 12.0);
         if row.two_line_mobile() {
             let primary = elide(state.fonts, row.primary(), 15.0, max_w);
             draw_text(
@@ -948,7 +1215,7 @@ fn paint_menu(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
         width,
         height,
         0.0,
-        dip(TOOLBAR_H),
+        dip(bar_bottom(state)),
         dip(state.width),
         dip(state.height),
         0,
@@ -984,6 +1251,12 @@ fn paint_menu(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
                 },
                 true,
             ),
+            // Saving the page is meaningless on internal pages, where
+            // the reference disables its download entry too.
+            MenuAction::DownloadPage => (
+                Kind::Download,
+                !matches!(state.secure, Secure::Internal),
+            ),
             _ => (Kind::Info, true),
         };
         let color = if enabled {
@@ -999,7 +1272,7 @@ fn paint_menu(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
                 height,
                 dip(cx),
                 dip(cy),
-                dip(20.0),
+                dip(TOUCH / 2.0),
                 ink,
                 alpha,
             );
@@ -1026,10 +1299,28 @@ fn paint_menu(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
         p.divider,
     );
 
+    // Group dividers: a hairline across the sheet at each slot's
+    // centre.
+    for (slot_index, slot) in menu_slots(state.lite).iter().enumerate() {
+        if matches!(slot, MenuSlot::Divider) {
+            let rect = menu_slot_rect(state, slot_index);
+            fill_rect(
+                pixels,
+                width,
+                height,
+                sheet_px.x,
+                dip(rect.y + rect.h / 2.0),
+                sheet_px.w,
+                1.0,
+                p.divider,
+            );
+        }
+    }
+
     for (index, (action, label, icon)) in menu_items(state.lite).iter().enumerate() {
         let rect = menu_row_rect(state, index);
         if state.pressed && rect.contains(state.pointer.0, state.pointer.1) {
-            let (ink, alpha) = p.ink;
+            let (ink, alpha) = p.ink_pressed;
             fill_rect_alpha(
                 pixels,
                 width,
@@ -1135,31 +1426,127 @@ fn paint_switcher(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>
         p.frame,
     );
 
-    // Header: "Tabs" and the count at the left; new-tab and close at
-    // the right, each a 48 DIP target.
-    let title = if state.tabs.len() == 1 {
-        "1 tab".to_string()
-    } else {
-        format!("{} tabs", state.tabs.len())
-    };
-    draw_text(
+    // Header: the mode toggle at the left (the reference separates
+    // its normal and incognito lists behind a toggle like this);
+    // new-tab and close at the right, each a 48 DIP target. (The
+    // reference's grid header carries no tab-count title; the count
+    // lives on the toolbar's tab button.)
+    let toggle = switcher_toggle_rect(state);
+    fill_round(
         pixels,
         width,
         height,
-        state.fonts,
-        dip(16.0),
-        baseline(dip(SWITCHER_HEADER / 2.0), dip(18.0)),
-        18.0,
-        p.text,
-        &title,
+        dip(toggle.x),
+        dip(toggle.y),
+        dip(toggle.w),
+        dip(toggle.h),
+        dip(toggle.h / 2.0),
+        p.tonal,
     );
+    for private in [false, true] {
+        let segment = switcher_toggle_segment(state, private);
+        let (cx, cy) = segment.center();
+        if private == state.switcher_private {
+            fill_round(
+                pixels,
+                width,
+                height,
+                dip(segment.x) + dip(2.0),
+                dip(segment.y) + dip(2.0),
+                dip(segment.w) - dip(4.0),
+                dip(segment.h) - dip(4.0),
+                dip(segment.h / 2.0),
+                p.popup,
+            );
+        }
+        if state.pressed && segment.contains(state.pointer.0, state.pointer.1) {
+            let (ink, alpha) = p.ink_pressed;
+            fill_circle_alpha(
+                pixels,
+                width,
+                height,
+                dip(cx),
+                dip(cy),
+                dip(20.0),
+                ink,
+                alpha,
+            );
+        }
+        let kind = if private {
+            Kind::PrivateWindow
+        } else {
+            Kind::TabGroups
+        };
+        let color = if private == state.switcher_private {
+            p.text
+        } else {
+            p.text_secondary
+        };
+        centered_icon(
+            pixels,
+            width,
+            height,
+            dip(cx),
+            dip(cy),
+            dip(20.0),
+            kind,
+            color,
+        );
+    }
     let new_tab = switcher_button_rect(state, 1);
     icon_button(pixels, width, height, state, new_tab, Kind::Plus, true);
     let close = switcher_button_rect(state, 0);
     icon_button(pixels, width, height, state, close, Kind::Close, true);
 
-    for (index, tab) in state.tabs.iter().enumerate() {
-        let card = switcher_card_rect(state, index);
+    let visible = visible_tabs(state);
+    if visible.is_empty() {
+        // An empty list (only reachable for the private list) gets
+        // the reference's empty-state treatment: a glyph and an
+        // explanation, centred on the page.
+        let (cx, cy) = (state.width / 2.0, state.height * 0.38);
+        centered_icon(
+            pixels,
+            width,
+            height,
+            dip(cx),
+            dip(cy),
+            dip(48.0),
+            Kind::PrivateWindow,
+            p.text_secondary,
+        );
+        let label = "No private tabs";
+        let tw = text_width(state.fonts, label, 16.0);
+        draw_text(
+            pixels,
+            width,
+            height,
+            state.fonts,
+            dip(cx) - tw / 2.0,
+            baseline(dip(cy + 52.0), dip(16.0)),
+            16.0,
+            p.text,
+            label,
+        );
+        let sub = "Tabs you open in private mode will show up here.";
+        let tw = text_width(state.fonts, sub, SMALL_FONT);
+        draw_text(
+            pixels,
+            width,
+            height,
+            state.fonts,
+            dip(cx) - tw / 2.0,
+            baseline(dip(cy + 76.0), dip(SMALL_FONT)),
+            SMALL_FONT,
+            p.text_secondary,
+            sub,
+        );
+        return;
+    }
+
+    for (position, global) in visible.iter().enumerate() {
+        let index = *global;
+        let tab = &state.tabs[index];
+        let card = switcher_card_rect(state, position);
         if card.bottom() < SWITCHER_HEADER || card.y > state.height {
             continue;
         }
@@ -1192,6 +1579,21 @@ fn paint_switcher(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>
                 dip(12.0),
                 dip(2.0),
                 p.primary,
+            );
+        }
+        if state.pressed && card.contains(state.pointer.0, state.pointer.1) {
+            let (ink, alpha) = p.ink;
+            fill_round_alpha(
+                pixels,
+                width,
+                height,
+                card_px.x,
+                card_px.y,
+                card_px.w,
+                card_px.h,
+                dip(12.0),
+                ink,
+                alpha,
             );
         }
         // Title bar: favicon (or a letter tile), the title, close.
@@ -1263,13 +1665,26 @@ fn paint_switcher(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>
         );
         let close_rect = switcher_close_rect(card);
         let (ccx, ccy) = close_rect.center();
+        if state.pressed && close_rect.contains(state.pointer.0, state.pointer.1) {
+            let (ink, alpha) = p.ink_pressed;
+            fill_circle_alpha(
+                pixels,
+                width,
+                height,
+                dip(ccx),
+                dip(ccy),
+                dip(16.0),
+                ink,
+                alpha,
+            );
+        }
         centered_icon(
             pixels,
             width,
             height,
             dip(ccx),
             dip(ccy),
-            dip(16.0),
+            dip(18.0),
             Kind::Close,
             p.text_secondary,
         );
@@ -1277,10 +1692,10 @@ fn paint_switcher(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>
         // omnibox-tinted area with the site glyph, as the harness and
         // hosts without snapshots paint it.
         let thumb = Rect {
-            x: card_px.x + dip(6.0),
+            x: card_px.x + dip(8.0),
             y: dip(card.y + CARD_TITLE_H),
-            w: card_px.w - dip(12.0),
-            h: card_px.h - dip(CARD_TITLE_H) - dip(6.0),
+            w: card_px.w - dip(16.0),
+            h: card_px.h - dip(CARD_TITLE_H) - dip(8.0),
         };
         fill_round(
             pixels,
@@ -1304,21 +1719,6 @@ fn paint_switcher(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>
             Kind::Globe,
             p.text_secondary,
         );
-        if tab.private {
-            let label = "Private";
-            let tw = text_width(state.fonts, label, SMALL_FONT);
-            draw_text(
-                pixels,
-                width,
-                height,
-                state.fonts,
-                tcx - tw / 2.0,
-                baseline(tcy + dip(30.0), dip(SMALL_FONT)),
-                SMALL_FONT,
-                p.text_secondary,
-                label,
-            );
-        }
     }
 }
 
@@ -1334,16 +1734,23 @@ pub fn hit(state: &State<'_>, x: f32, y: f32) -> Hit {
         if new_tab.contains(x, y) {
             return Hit::NewTab;
         }
-        for index in 0..state.tabs.len() {
-            let card = switcher_card_rect(state, index);
+        for private in [false, true] {
+            if switcher_toggle_segment(state, private).contains(x, y) {
+                return Hit::SwitcherMode(private);
+            }
+        }
+        // Cards are laid out by visible position but report the
+        // tab's global index.
+        for (position, global) in visible_tabs(state).iter().enumerate() {
+            let card = switcher_card_rect(state, position);
             if card.bottom() < SWITCHER_HEADER || card.y > state.height {
                 continue;
             }
             if switcher_close_rect(card).contains(x, y) {
-                return Hit::CloseTab(index);
+                return Hit::CloseTab(*global);
             }
             if card.contains(x, y) {
-                return Hit::Tab(index);
+                return Hit::Tab(*global);
             }
         }
         return Hit::None;
@@ -1370,27 +1777,22 @@ pub fn hit(state: &State<'_>, x: f32, y: f32) -> Hit {
     }
     let bar = bar_layout(state);
     if state.omnibox_focused {
-        if bar.chip.contains(x, y) {
-            return Hit::Unfocus;
+        if let Some(clear) = clear_button_rect(state, &bar) {
+            if clear.contains(x, y) {
+                return Hit::ClearText;
+            }
         }
         if bar.pill.contains(x, y) {
             return Hit::Omnibox;
+        }
+        // A tap on the page leaves editing, as in the reference.
+        if y >= bar_bottom(state) {
+            return Hit::Unfocus;
         }
         return Hit::None;
     }
     if bar.chip.contains(x, y) {
         return Hit::PageInfo;
-    }
-    if state.loading {
-        let stop = Rect {
-            x: bar.pill.right() - TOUCH,
-            y: bar.pill.y,
-            w: TOUCH,
-            h: bar.pill.h,
-        };
-        if stop.contains(x, y) {
-            return Hit::Reload;
-        }
     }
     if bar.pill.contains(x, y) {
         return Hit::Omnibox;
@@ -1401,7 +1803,7 @@ pub fn hit(state: &State<'_>, x: f32, y: f32) -> Hit {
     if bar.menu_button.contains(x, y) {
         return Hit::Menu;
     }
-    if y < TOOLBAR_H {
+    if y < bar_bottom(state) {
         return Hit::None;
     }
     Hit::Content
@@ -1669,16 +2071,44 @@ fn fill_circle_alpha(
     }
 }
 
-/// A surface with the views elevation shadow under it (mirrors
-/// `chrome`'s shadow: soft dark layers below the card).
+/// A surface with the views elevation shadow under it: the same
+/// two-layer model the desktop frame uses (see `chrome`'s `shadow`),
+/// so phone and desktop popups cast identical shadows.
 fn elevated(pixels: &mut [u32], width: u32, height: u32, rect: Rect, radius: f32, color: u32) {
-    let dark = PAINT_DARK.get();
-    let steps = dip(8.0).max(4.0) as i32;
-    let base = if dark { 26.0 } else { 10.0 };
+    shadow(pixels, width, height, rect, radius);
+    fill_round(
+        pixels, width, height, rect.x, rect.y, rect.w, rect.h, radius, color,
+    );
+}
+
+/// The shadow Chromium's BubbleBorder draws for bubbles and menus
+/// (STANDARD_SHADOW): two black layers, both offset (0, 2 DIP) — a
+/// key layer blurred 4 DIP at alpha 0x33 and an ambient layer blurred
+/// 6 DIP at alpha 0x1A. The colours are plain black at those alphas
+/// in light and dark themes alike, so there is no dark-mode boost
+/// (the model this module used before, which spread a heavier shadow
+/// in the dark theme, is gone).
+fn shadow(pixels: &mut [u32], width: u32, height: u32, rect: Rect, radius: f32) {
+    // Widest, weakest layer first so the tighter key layer lands on top.
+    shadow_layer(pixels, width, height, rect, radius, 6.0, 0x1A);
+    shadow_layer(pixels, width, height, rect, radius, 4.0, 0x33);
+}
+
+/// One blurred black layer of the popup shadow; mirrors `chrome`'s
+/// helper of the same name. `blur` is the falloff distance outside
+/// the shape in DIP and `alpha` the layer's nominal opacity; blurring
+/// a solid shape halves its coverage right at the edge, so the
+/// visible peak outside is `alpha` / 2, fading to zero `blur` DIP
+/// out. With no real blur available, the layer is approximated by
+/// concentric rounded rects whose per-step alpha composites to that
+/// peak at the edge.
+fn shadow_layer(pixels: &mut [u32], width: u32, height: u32, rect: Rect, radius: f32, blur: f32, alpha: u8) {
     let y_off = dip(2.0);
+    let steps = dip(blur).round().max(1.0) as i32;
+    let peak = alpha as f32 / 255.0 / 2.0;
+    let step_alpha = ((1.0 - (1.0 - peak).powf(1.0 / steps as f32)) * 255.0).round().clamp(1.0, 255.0) as u8;
     for i in (1..=steps).rev() {
         let spread = i as f32;
-        let alpha = (base * (1.0 - spread / (steps as f32 + 1.0))).max(1.0) as u8;
         fill_round_alpha(
             pixels,
             width,
@@ -1689,12 +2119,9 @@ fn elevated(pixels: &mut [u32], width: u32, height: u32, rect: Rect, radius: f32
             rect.h + 2.0 * spread,
             radius + spread,
             0,
-            alpha,
+            step_alpha,
         );
     }
-    fill_round(
-        pixels, width, height, rect.x, rect.y, rect.w, rect.h, radius, color,
-    );
 }
 
 fn blit_favicon(
@@ -1880,7 +2307,9 @@ mod tests {
             suggestion: None,
             menu_open: false,
             desktop_site: false,
+            toolbar_hidden: 0.0,
             switcher: false,
+            switcher_private: false,
             switcher_scroll: 0.0,
             pointer: (-1.0, -1.0),
             pressed: false,
@@ -1973,12 +2402,201 @@ mod tests {
     }
 
     #[test]
+    fn menu_order_and_grouping_match_the_reference() {
+        use MenuAction::*;
+        let actions: Vec<MenuAction> = menu_items(false).iter().map(|(a, _, _)| *a).collect();
+        assert_eq!(
+            actions,
+            vec![
+                NewTab, PrivateTab, History, Downloads, Bookmarks, Share, Find, AddToHome,
+                DesktopSite, Settings, Help,
+            ]
+        );
+        assert_eq!(
+            MENU_ICON_ROW,
+            [Forward, Star, DownloadPage, PageInfo, Reload]
+        );
+        let lite: Vec<MenuAction> = menu_items(true).iter().map(|(a, _, _)| *a).collect();
+        assert_eq!(
+            lite,
+            vec![
+                NewTab, History, Downloads, Bookmarks, Share, Find, Settings, Help,
+            ]
+        );
+        // Three group dividers per edition.
+        for lite in [false, true] {
+            let dividers = menu_slots(lite)
+                .iter()
+                .filter(|slot| matches!(slot, MenuSlot::Divider))
+                .count();
+            assert_eq!(dividers, 3);
+        }
+        let fonts = fonts();
+        let mut state = sample_state(&fonts);
+        state.menu_open = true;
+        // History (first row of group two) starts one divider slot
+        // below the divider-free position.
+        let private = menu_row_rect(&state, 1);
+        let history = menu_row_rect(&state, 2);
+        assert!((history.y - private.y - MENU_ROW - MENU_DIVIDER_H).abs() < 0.01);
+        // A divider slot itself is not a hit target.
+        let divider = menu_slot_rect(&state, 2);
+        assert_eq!(
+            hit(&state, divider.x + 20.0, divider.y + divider.h / 2.0),
+            Hit::None
+        );
+        // Every list row still hit-tests to its action.
+        for (index, (action, _, _)) in menu_items(false).iter().enumerate() {
+            let rect = menu_row_rect(&state, index);
+            assert_eq!(
+                hit(&state, rect.x + 20.0, rect.y + 24.0),
+                Hit::MenuAction(*action)
+            );
+        }
+    }
+
+    #[test]
+    fn toolbar_scroll_translates_the_bar() {
+        let fonts = fonts();
+        let mut state = sample_state(&fonts);
+        // Fully hidden: the pill is off the top and taps are content.
+        state.toolbar_hidden = TOOLBAR_H;
+        let bar = bar_layout(&state);
+        assert!(bar.pill.bottom() <= 0.0);
+        assert_eq!(hit(&state, 200.0, 10.0), Hit::Content);
+        assert_eq!(visible_top_inset(&state), 0.0);
+        // Half hidden: the visible inset tracks the bar.
+        state.toolbar_hidden = TOOLBAR_H / 2.0;
+        assert!((visible_top_inset(&state) - TOOLBAR_H / 2.0).abs() < 1.0);
+        // Focusing the omnibox forces the bar shown.
+        state.omnibox_focused = true;
+        let bar = bar_layout(&state);
+        assert!((bar.pill.y - (TOOLBAR_H - OMNIBOX_H) / 2.0).abs() < 0.01);
+        // So does opening the menu.
+        state.omnibox_focused = false;
+        state.menu_open = true;
+        assert_eq!(bar_bottom(&state), TOOLBAR_H);
+    }
+
+    #[test]
+    fn hidden_toolbar_leaves_the_page_alone() {
+        let fonts = fonts();
+        let mut state = sample_state(&fonts);
+        state.toolbar_hidden = TOOLBAR_H;
+        let (w, h) = (390u32, 844u32);
+        let mut pixels = vec![0xffffffu32; (w * h) as usize];
+        paint(&mut pixels, w, h, &state);
+        assert!(pixels.iter().all(|px| *px == 0xffffff));
+        // Half hidden: the pill's lower half is on screen.
+        state.toolbar_hidden = TOOLBAR_H / 2.0;
+        let mut pixels = vec![0xffffffu32; (w * h) as usize];
+        paint(&mut pixels, w, h, &state);
+        let top_band = pixels
+            .iter()
+            .take((w * 20) as usize)
+            .filter(|px| **px != 0xffffff)
+            .count();
+        assert!(top_band > 1_000, "half-hidden bar painted {top_band}");
+    }
+
+    #[test]
+    fn focused_omnibox_clear_button_and_dismiss() {
+        let fonts = fonts();
+        let mut state = sample_state(&fonts);
+        state.omnibox_focused = true;
+        state.omnibox = "git".into();
+        state.cursor = 3;
+        let bar = bar_layout(&state);
+        let clear = clear_button_rect(&state, &bar).expect("clear slot");
+        let (cx, cy) = clear.center();
+        assert_eq!(hit(&state, cx, cy), Hit::ClearText);
+        // The leading chip keeps editing (it paints the search glyph).
+        let (cx, cy) = bar.chip.center();
+        assert_eq!(hit(&state, cx, cy), Hit::Omnibox);
+        // A tap on the page leaves editing.
+        assert_eq!(hit(&state, 200.0, 500.0), Hit::Unfocus);
+        // Empty buffer: no clear slot.
+        state.omnibox = String::new();
+        state.cursor = 0;
+        assert!(clear_button_rect(&state, &bar).is_none());
+    }
+
+    #[test]
+    fn suggestion_rows_use_the_reference_height() {
+        let fonts = fonts();
+        let mut state = sample_state(&fonts);
+        state.omnibox_focused = true;
+        state.omnibox = "git".into();
+        state.suggestions = crate::chrome::build_suggestions(
+            "git",
+            vec![
+                Suggestion::history("GitHub".into(), "https://github.com/".into()),
+                Suggestion::history(String::new(), "https://git-scm.com/".into()),
+            ],
+        );
+        for index in 0..state.suggestions.len() {
+            assert_eq!(suggestion_row_rect(&state, index).h, SUGGESTION_ROW);
+        }
+        let card = suggestions_rect(&state);
+        assert_eq!(card.x, 0.0);
+        assert_eq!(card.w, state.width);
+        assert_eq!(card.y, TOOLBAR_H);
+    }
+
+    #[test]
+    fn switcher_separates_private_tabs() {
+        let fonts = fonts();
+        let mut state = sample_state(&fonts);
+        state.tabs.push(TabPaint {
+            title: "Secret".into(),
+            url: "https://secret.example/".into(),
+            favicon: None,
+            private: true,
+        });
+        state.switcher = true;
+        // Normal list: the private tab is absent.
+        assert_eq!(visible_tabs(&state), vec![0, 1, 2]);
+        // Private list: one card, reporting the global index.
+        state.switcher_private = true;
+        assert_eq!(visible_tabs(&state), vec![3]);
+        let card = switcher_card_rect(&state, 0);
+        assert_eq!(hit(&state, card.x + 20.0, card.y + 60.0), Hit::Tab(3));
+        let close = switcher_close_rect(card);
+        let (cx, cy) = close.center();
+        assert_eq!(hit(&state, cx, cy), Hit::CloseTab(3));
+        // The toggle reports mode switches.
+        for private in [false, true] {
+            let segment = switcher_toggle_segment(&state, private);
+            let (cx, cy) = segment.center();
+            assert_eq!(hit(&state, cx, cy), Hit::SwitcherMode(private));
+        }
+        // Card thumbnails follow the reference portrait aspect.
+        let (col_w, card_h) = switcher_card_size(&state);
+        let thumb_h = card_h - CARD_TITLE_H - 8.0;
+        assert!(((col_w - 16.0) / thumb_h - 0.85).abs() < 0.01);
+    }
+
+    #[test]
     fn paint_produces_ink_in_every_mode() {
         let fonts = fonts();
         for mutate in [
             |_s: &mut State<'_>| {},
             |s: &mut State<'_>| s.menu_open = true,
             |s: &mut State<'_>| s.switcher = true,
+            |s: &mut State<'_>| {
+                s.switcher = true;
+                s.switcher_private = true;
+                s.tabs.push(TabPaint {
+                    title: "Secret".into(),
+                    url: "https://secret.example/".into(),
+                    favicon: None,
+                    private: true,
+                });
+            },
+            |s: &mut State<'_>| {
+                s.switcher = true;
+                s.switcher_private = true;
+            },
             |s: &mut State<'_>| {
                 s.omnibox_focused = true;
                 s.omnibox = "git".into();
