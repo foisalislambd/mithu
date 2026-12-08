@@ -12,6 +12,7 @@ pub mod clipboard;
 pub mod icons;
 pub mod memory;
 pub mod menus;
+pub mod mobile;
 pub mod pages;
 pub mod scroll;
 

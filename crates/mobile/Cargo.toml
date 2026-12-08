@@ -10,6 +10,7 @@ description = "Shared page and identity logic for the Android and iOS Mithu apps
 
 [dependencies]
 mithu-ui = { path = "../ui" }
+mithu-text = { path = "../text" }
 
 [[bin]]
 name = "mithu-mobile-assets"

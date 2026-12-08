@@ -4,13 +4,17 @@
 //! a system web view (`org.mithu.lite`). The Servo edition is a separate
 //! install id (`org.mithu.servo`) so the two can sit side by side. This crate
 //! does not link Servo or a web view: the platform projects under `mobile/`
-//! load the HTML this crate builds. Signing an APK or IPA needs the Android
-//! SDK or Xcode, which this tree does not run.
+//! load the HTML this crate builds, and the shell state itself (tabs,
+//! omnibox, menu, switcher) lives in [`browser`], painted by
+//! `mithu_ui::mobile`. Signing an APK or IPA needs the Android SDK or Xcode,
+//! which this tree does not run.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use mithu_ui::pages::{self, Document, Prefs};
+
+pub mod browser;
 
 pub const LITE_APP_ID: &str = "org.mithu.lite";
 pub const SERVO_APP_ID: &str = "org.mithu.servo";
@@ -49,30 +53,64 @@ pub fn open(spec: &str, prefs: &Prefs, version: &str) -> Option<Document> {
     pages::open(spec, prefs, version)
 }
 
-/// Write `newtab.html` plus the logo, mark, and Roboto files it references.
+/// The internal documents the asset bundle carries, as
+/// `(spec, file name)`: the new-tab page plus every page the mobile
+/// overflow menu opens, so the phone shells can serve them offline
+/// from the same bundle.
+const BUNDLE_PAGES: [(&str, &str); 5] = [
+    ("mithu://newtab", "newtab.html"),
+    ("mithu://history", "history.html"),
+    ("mithu://downloads", "downloads.html"),
+    ("mithu://bookmarks", "bookmarks.html"),
+    ("mithu://settings", "settings.html"),
+];
+
+/// Write the bundle documents plus the logo, mark, and Roboto files
+/// they reference.
 ///
-/// The HTML is the same document as the desktop new tab, with file URLs
+/// The HTML is the same documents as the desktop pages, with file URLs
 /// instead of base64. Callers pass a directory that becomes the Android
-/// asset root or the iOS app bundle.
+/// asset root or the iOS app bundle. The pages render with default
+/// preferences and empty collections: on-device state wiring is the
+/// shell's later work, the same caveat the new-tab page has always had.
 pub fn install_assets(dir: &Path, edition: Edition, version: &str) -> std::io::Result<()> {
     fs::create_dir_all(dir.join("fonts"))?;
     pages::use_file_assets(true);
     let document = start_document(edition, &Prefs::default(), version);
-    pages::use_file_assets(false);
-    if document.html.contains("base64,") {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "mobile page still embeds assets",
-        ));
+    let mut documents = vec![(BUNDLE_PAGES[0].1, document.html)];
+    for (spec, name) in BUNDLE_PAGES.iter().skip(1) {
+        let page = open(spec, &Prefs::default(), version).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("no page for {spec}"),
+            )
+        })?;
+        documents.push((name, page.html));
     }
-    fs::write(dir.join("newtab.html"), document.html)?;
+    pages::use_file_assets(false);
+    for (name, html) in &documents {
+        if html.contains("base64,") {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("mobile page {name} still embeds assets"),
+            ));
+        }
+        fs::write(dir.join(name), html)?;
+    }
     let root = repo_root();
     fs::copy(
         root.join("assets/brand/png/logo-512.png"),
         dir.join("logo.png"),
     )?;
-    fs::copy(root.join("assets/brand/png/mark-64.png"), dir.join("mark.png"))?;
-    for name in ["roboto-regular.woff2", "roboto-medium.woff2", "roboto-bold.woff2"] {
+    fs::copy(
+        root.join("assets/brand/png/mark-64.png"),
+        dir.join("mark.png"),
+    )?;
+    for name in [
+        "roboto-regular.woff2",
+        "roboto-medium.woff2",
+        "roboto-bold.woff2",
+    ] {
         fs::copy(
             root.join("assets/fonts/roboto").join(name),
             dir.join("fonts").join(name),
@@ -97,6 +135,10 @@ mod tests {
         assert_eq!(doc.url, "mithu://newtab");
         assert!(doc.html.contains("Mithu"));
         assert!(open("mithu://settings", &Prefs::default(), "0.1.5").is_some());
+        // Every document the bundle promises must generate.
+        for (spec, _) in BUNDLE_PAGES {
+            assert!(open(spec, &Prefs::default(), "0.1.5").is_some(), "{spec}");
+        }
         if let Ok(path) = std::env::var("MITHU_MOBILE_ASSET") {
             let dir = std::path::PathBuf::from(path);
             install_assets(&dir, Edition::Lite, "0.1.7").expect("assets");
@@ -106,6 +148,9 @@ mod tests {
             assert!(!html.contains("base64,"));
             assert!(dir.join("logo.png").is_file());
             assert!(dir.join("fonts/roboto-bold.woff2").is_file());
+            for (_, name) in BUNDLE_PAGES {
+                assert!(dir.join(name).is_file(), "{name}");
+            }
         }
     }
 }
