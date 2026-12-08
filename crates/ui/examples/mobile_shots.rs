@@ -56,7 +56,9 @@ fn base(fonts: &mithu_text::FontBook) -> State<'_> {
         suggestion: None,
         menu_open: false,
         desktop_site: false,
+        toolbar_hidden: 0.0,
         switcher: false,
+        switcher_private: false,
         switcher_scroll: 0.0,
         pointer: (-1.0, -1.0),
         pressed: false,
@@ -164,6 +166,63 @@ fn main() {
         State {
             switcher: true,
             dark: true,
+            ..base(&fonts)
+        },
+    ));
+    scenes.push((
+        "mobile-toolbar-half",
+        State {
+            toolbar_hidden: mobile::TOOLBAR_H / 2.0,
+            ..base(&fonts)
+        },
+    ));
+    scenes.push((
+        "mobile-toolbar-hidden",
+        State {
+            toolbar_hidden: mobile::TOOLBAR_H,
+            ..base(&fonts)
+        },
+    ));
+    scenes.push((
+        "mobile-pressed-menu-row",
+        State {
+            menu_open: true,
+            pointer: (200.0, 64.0 + 52.0 + 48.0 * 3.0 + 24.0),
+            pressed: true,
+            ..base(&fonts)
+        },
+    ));
+    scenes.push((
+        "mobile-switcher-private",
+        State {
+            switcher: true,
+            switcher_private: true,
+            ..base(&fonts)
+        },
+    ));
+    scenes.push((
+        "mobile-switcher-private-dark",
+        State {
+            switcher: true,
+            switcher_private: true,
+            dark: true,
+            ..base(&fonts)
+        },
+    ));
+    scenes.push((
+        "mobile-switcher-private-empty",
+        State {
+            tabs: vec![
+                tab(
+                    "Wikipedia, the free encyclopedia",
+                    "https://en.wikipedia.org/wiki/Main_Page",
+                    false,
+                ),
+                tab("New Tab", "mithu://newtab", false),
+            ],
+            active: 0,
+            switcher: true,
+            switcher_private: true,
             ..base(&fonts)
         },
     ));

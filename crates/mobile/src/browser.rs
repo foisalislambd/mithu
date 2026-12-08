@@ -71,6 +71,10 @@ pub enum Effect {
     PageInfo,
     /// Hand this URL to the platform share sheet.
     Share(String),
+    /// Save the page at this URL for offline reading (the menu's
+    /// download-page entry): the host downloads the document and
+    /// records it with the other downloads.
+    DownloadPage(String),
     /// Offer to pin this page to the home screen.
     AddToHome(String),
     /// Open the in-page find UI.
@@ -90,7 +94,16 @@ pub struct Browser {
     /// Keyboard-chosen suggestion row while editing.
     pub suggestion: Option<usize>,
     pub menu_open: bool,
+    /// How much of the toolbar is scrolled off the top, in DIP
+    /// (0..=[`mobile::TOOLBAR_H`]). The host feeds content scroll
+    /// through [`Browser::scroll_content`] and calls
+    /// [`Browser::settle_toolbar`] when the gesture ends, modelling
+    /// the reference's browser controls: the bar follows the scroll
+    /// and then snaps shown or hidden.
+    pub toolbar_hidden: f32,
     pub switcher_open: bool,
+    /// The switcher is showing the private list.
+    pub switcher_private: bool,
     pub switcher_scroll: f32,
     pub desktop_site: bool,
     /// (title, url) in the order they were added.
@@ -111,7 +124,9 @@ impl Browser {
             editing: false,
             suggestion: None,
             menu_open: false,
+            toolbar_hidden: 0.0,
             switcher_open: false,
+            switcher_private: false,
             switcher_scroll: 0.0,
             desktop_site: false,
             bookmarks: Vec::new(),
@@ -128,12 +143,46 @@ impl Browser {
         &mut self.tabs[self.active]
     }
 
+    /// Show the toolbar in full. Navigation, tab switches, editing,
+    /// and the menu all force the controls shown, as in the
+    /// reference.
+    fn show_toolbar(&mut self) {
+        self.toolbar_hidden = 0.0;
+    }
+
+    /// Feed a content scroll delta into the toolbar model: `dy` is
+    /// how far the page scrolled down (positive) or up (negative) in
+    /// DIP, and the hidden amount follows it one-to-one, clamped to
+    /// the bar's height — the reference's controls move synchronously
+    /// with the content. Frozen while editing, while the menu is
+    /// open, and in the switcher, where the bar is forced shown.
+    pub fn scroll_content(&mut self, dy: f32) {
+        if self.editing || self.menu_open || self.switcher_open {
+            return;
+        }
+        self.toolbar_hidden = (self.toolbar_hidden + dy).clamp(0.0, mobile::TOOLBAR_H);
+    }
+
+    /// End a scroll gesture: snap the toolbar fully shown or fully
+    /// hidden by which side of half-way it settled on — the
+    /// reference's snap behaviour (its 75–200ms animation between the
+    /// two states is the host's presentation concern; the model owns
+    /// the settled state).
+    pub fn settle_toolbar(&mut self) {
+        self.toolbar_hidden = if self.toolbar_hidden > mobile::TOOLBAR_H / 2.0 {
+            mobile::TOOLBAR_H
+        } else {
+            0.0
+        };
+    }
+
     pub fn new_tab(&mut self, private: bool) -> Vec<Effect> {
         self.tabs.push(Tab::new(NEW_TAB_URL, private));
         self.active = self.tabs.len() - 1;
         self.switcher_open = false;
         self.menu_open = false;
         self.editing = false;
+        self.show_toolbar();
         vec![Effect::Load(NEW_TAB_URL.into())]
     }
 
@@ -163,6 +212,7 @@ impl Browser {
         self.active = index;
         self.switcher_open = false;
         self.editing = false;
+        self.show_toolbar();
         vec![Effect::Load(self.tab().url.clone())]
     }
 
@@ -172,29 +222,38 @@ impl Browser {
         self.tab_mut().push(&url);
         self.editing = false;
         self.suggestion = None;
+        self.show_toolbar();
         vec![Effect::Load(url)]
     }
 
     pub fn back(&mut self) -> Vec<Effect> {
-        let tab = self.tab_mut();
-        if tab.history_index == 0 {
-            return Vec::new();
-        }
-        tab.history_index -= 1;
-        tab.url = tab.history[tab.history_index].clone();
-        tab.loading = true;
-        vec![Effect::Load(tab.url.clone())]
+        let url = {
+            let tab = self.tab_mut();
+            if tab.history_index == 0 {
+                return Vec::new();
+            }
+            tab.history_index -= 1;
+            tab.url = tab.history[tab.history_index].clone();
+            tab.loading = true;
+            tab.url.clone()
+        };
+        self.show_toolbar();
+        vec![Effect::Load(url)]
     }
 
     pub fn forward(&mut self) -> Vec<Effect> {
-        let tab = self.tab_mut();
-        if tab.history_index + 1 >= tab.history.len() {
-            return Vec::new();
-        }
-        tab.history_index += 1;
-        tab.url = tab.history[tab.history_index].clone();
-        tab.loading = true;
-        vec![Effect::Load(tab.url.clone())]
+        let url = {
+            let tab = self.tab_mut();
+            if tab.history_index + 1 >= tab.history.len() {
+                return Vec::new();
+            }
+            tab.history_index += 1;
+            tab.url = tab.history[tab.history_index].clone();
+            tab.loading = true;
+            tab.url.clone()
+        };
+        self.show_toolbar();
+        vec![Effect::Load(url)]
     }
 
     pub fn reload(&mut self) -> Vec<Effect> {
@@ -238,6 +297,7 @@ impl Browser {
     /// on the new-tab page, where the reference starts blank too).
     pub fn focus_omnibox(&mut self) {
         self.editing = true;
+        self.show_toolbar();
         self.suggestion = None;
         self.omnibox = if self.tab().url == NEW_TAB_URL {
             String::new()
@@ -328,7 +388,9 @@ impl Browser {
             suggestion: self.suggestion,
             menu_open: self.menu_open,
             desktop_site: self.desktop_site,
+            toolbar_hidden: self.toolbar_hidden,
             switcher: self.switcher_open,
+            switcher_private: self.switcher_private,
             switcher_scroll: self.switcher_scroll,
             pointer: (-1.0, -1.0),
             pressed: false,
@@ -351,6 +413,11 @@ impl Browser {
                 self.editing = false;
                 Vec::new()
             }
+            Hit::ClearText => {
+                self.omnibox.clear();
+                self.suggestion = None;
+                Vec::new()
+            }
             Hit::PageInfo => {
                 self.menu_open = false;
                 vec![Effect::PageInfo]
@@ -359,10 +426,15 @@ impl Browser {
             Hit::TabSwitcher => {
                 self.switcher_open = true;
                 self.menu_open = false;
+                // The switcher opens on the active tab's list.
+                self.switcher_private = self.tab().private;
                 Vec::new()
             }
             Hit::Menu => {
                 self.menu_open = !self.menu_open;
+                if self.menu_open {
+                    self.show_toolbar();
+                }
                 Vec::new()
             }
             Hit::MenuAction(action) => self.apply_menu(action),
@@ -374,7 +446,17 @@ impl Browser {
                 self.switcher_open = false;
                 Vec::new()
             }
-            Hit::NewTab => self.new_tab(false),
+            Hit::SwitcherMode(private) => {
+                self.switcher_private = private;
+                self.switcher_scroll = 0.0;
+                Vec::new()
+            }
+            Hit::NewTab => {
+                // The switcher's + creates a tab of the list's kind,
+                // like the reference's incognito switcher.
+                let private = self.switcher_open && self.switcher_private;
+                self.new_tab(private)
+            }
             Hit::Tab(index) => self.select_tab(index),
             Hit::CloseTab(index) => self.close_tab(index),
             Hit::Content | Hit::None => Vec::new(),
@@ -391,6 +473,14 @@ impl Browser {
                 Vec::new()
             }
             MenuAction::PageInfo => vec![Effect::PageInfo],
+            MenuAction::DownloadPage => {
+                let url = self.tab().url.clone();
+                if url.starts_with("mithu://") || url.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Effect::DownloadPage(url)]
+                }
+            }
             MenuAction::NewTab => self.new_tab(false),
             MenuAction::PrivateTab => self.new_tab(true),
             MenuAction::History => vec![Effect::OpenInternal("mithu://history".into())],
@@ -533,6 +623,75 @@ mod tests {
             vec![Effect::Load(
                 "https://github.com/foisalislambd/mithu".into()
             )]
+        );
+    }
+
+    #[test]
+    fn toolbar_scroll_model_snaps_and_resets() {
+        let mut b = browser();
+        b.scroll_content(20.0);
+        assert_eq!(b.toolbar_hidden, 20.0);
+        b.scroll_content(100.0);
+        assert_eq!(b.toolbar_hidden, mobile::TOOLBAR_H);
+        b.settle_toolbar();
+        assert_eq!(b.toolbar_hidden, mobile::TOOLBAR_H);
+        b.scroll_content(-40.0);
+        assert_eq!(b.toolbar_hidden, 16.0);
+        b.settle_toolbar();
+        assert_eq!(b.toolbar_hidden, 0.0);
+        // Navigation shows the bar again.
+        b.scroll_content(56.0);
+        b.navigate("example.com");
+        assert_eq!(b.toolbar_hidden, 0.0);
+        // Scroll is frozen while editing (the bar is forced shown).
+        b.focus_omnibox();
+        b.scroll_content(30.0);
+        assert_eq!(b.toolbar_hidden, 0.0);
+        // And the view carries the state to the frame.
+        b.editing = false;
+        b.scroll_content(28.0);
+        let fonts = FontBook::bundled();
+        assert_eq!(b.view(&fonts, 390.0, 844.0, 1.0, false).toolbar_hidden, 28.0);
+    }
+
+    #[test]
+    fn switcher_mode_and_private_new_tab() {
+        let mut b = browser();
+        b.new_tab(true);
+        b.apply(mobile::Hit::TabSwitcher);
+        assert!(b.switcher_open);
+        assert!(b.switcher_private, "switcher opens on the active tab's list");
+        b.switcher_scroll = 120.0;
+        b.apply(mobile::Hit::SwitcherMode(false));
+        assert!(!b.switcher_private);
+        assert_eq!(b.switcher_scroll, 0.0);
+        b.apply(mobile::Hit::SwitcherMode(true));
+        let before = b.tabs.len();
+        b.apply(mobile::Hit::NewTab);
+        assert_eq!(b.tabs.len(), before + 1);
+        assert!(b.tab().private, "the + in the private list opens a private tab");
+        assert!(!b.switcher_open);
+    }
+
+    #[test]
+    fn clear_text_and_download_page() {
+        let mut b = browser();
+        b.navigate("example.com");
+        b.finish_load("Example");
+        b.focus_omnibox();
+        b.omnibox = "exa".into();
+        assert!(b.apply(mobile::Hit::ClearText).is_empty());
+        assert!(b.omnibox.is_empty());
+        assert!(b.editing, "clearing keeps editing");
+        assert_eq!(
+            b.apply(mobile::Hit::MenuAction(MenuAction::DownloadPage)),
+            vec![Effect::DownloadPage("https://example.com/".into())]
+        );
+        // Internal pages cannot be saved for offline reading.
+        let mut b = browser();
+        assert!(
+            b.apply(mobile::Hit::MenuAction(MenuAction::DownloadPage))
+                .is_empty()
         );
     }
 
