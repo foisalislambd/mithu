@@ -4022,20 +4022,41 @@ fn stroke_circle(pixels: &mut [u32], width: u32, height: u32, cx: f32, cy: f32, 
     }
 }
 
-/// A surface with the views elevation shadow (key + ambient) under it.
+/// A popup surface with Chromium's bubble shadow under it. Every
+/// floating surface (menus, bubbles, panels, dialogs) goes through
+/// here so they all cast the same shadow.
 fn elevated(pixels: &mut [u32], width: u32, height: u32, rect: Rect, radius: f32, color: u32) {
     shadow(pixels, width, height, rect, radius);
     fill_round(pixels, width, height, rect.x, rect.y, rect.w, rect.h, radius, color);
 }
 
+/// The shadow Chromium's BubbleBorder draws for bubbles and menus
+/// (STANDARD_SHADOW): two black layers, both offset (0, 2 DIP) — a
+/// key layer blurred 4 DIP at alpha 0x33 and an ambient layer blurred
+/// 6 DIP at alpha 0x1A. The colours are plain black at those alphas in
+/// light and dark themes alike, so there is no dark-mode boost.
 fn shadow(pixels: &mut [u32], width: u32, height: u32, rect: Rect, radius: f32) {
-    let dark = PAINT_DARK.get();
-    let steps = dip(8.0).max(4.0) as i32;
-    let base = if dark { 26.0 } else { 10.0 };
+    // Widest, weakest layer first so the tighter key layer lands on top.
+    shadow_layer(pixels, width, height, rect, radius, 6.0, 0x1A);
+    shadow_layer(pixels, width, height, rect, radius, 4.0, 0x33);
+}
+
+/// One blurred black layer of the popup shadow. `blur` is the falloff
+/// distance outside the shape in DIP (gfx::ShadowValue counts blur on
+/// both sides of the edge, so Chromium's doubled blur values halve to
+/// these outside distances) and `alpha` is the layer's nominal
+/// opacity. Blurring a solid shape halves its coverage right at the
+/// edge, so the visible peak outside is `alpha` / 2, fading to zero
+/// `blur` DIP out. With no real blur available, the layer is
+/// approximated by concentric rounded rects whose per-step alpha
+/// composites to that peak at the edge.
+fn shadow_layer(pixels: &mut [u32], width: u32, height: u32, rect: Rect, radius: f32, blur: f32, alpha: u8) {
     let y_off = dip(2.0);
+    let steps = dip(blur).round().max(1.0) as i32;
+    let peak = alpha as f32 / 255.0 / 2.0;
+    let step_alpha = ((1.0 - (1.0 - peak).powf(1.0 / steps as f32)) * 255.0).round().clamp(1.0, 255.0) as u8;
     for i in (1..=steps).rev() {
         let spread = i as f32;
-        let alpha = (base * (1.0 - spread / (steps as f32 + 1.0))).max(1.0) as u8;
         fill_round_alpha(
             pixels,
             width,
@@ -4046,7 +4067,7 @@ fn shadow(pixels: &mut [u32], width: u32, height: u32, rect: Rect, radius: f32) 
             rect.h + 2.0 * spread,
             radius + spread,
             0,
-            alpha,
+            step_alpha,
         );
     }
 }
