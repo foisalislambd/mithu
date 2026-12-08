@@ -203,7 +203,13 @@ cargo test --workspace
 
 ## Mobile
 
-The phone projects are in the tree. They are not published as release artifacts, and neither one links Servo yet. Both open the shared new-tab page in the system web view. `tools/install-mobile-assets.sh` writes that page, the logo, and the fonts at build time. Those files are not committed.
+The phone projects are in the tree. They are not published as release artifacts, and neither one links Servo yet. `tools/install-mobile-assets.sh` writes the shared internal pages (new tab, history, downloads, bookmarks, settings), the logo, and the fonts at build time. Those files are not committed.
+
+The phone frame is designed after the Chromium browser on Android and is shared by both editions:
+
+- `crates/ui::mobile` paints it and hit-tests it, in the same one-state/one-paint architecture as the desktop frame: a 56dp top toolbar (the reference's default is the top bar; there is no bottom toolbar and no tab strip on phones) with a 48dp omnibox pill, a tab-count button, and an overflow (⋮) button; 48dp touch targets throughout; the overflow menu as a sheet with an icon action row (forward, reload, bookmark, page info) over list rows; a two-column grid tab switcher; an omnibox that expands across the bar while editing, with the suggestion dropdown under it; and a progress line at the top of the page. Lite's sheet keeps the essentials (new tab, history, downloads, bookmarks, share, find, settings, help); the full sheet adds private tabs, Add to Home screen, and the Desktop site toggle.
+- `crates/mobile::browser` is the shell model both phone hosts drive: tabs and their session history, the omnibox edit buffer and suggestions, menu and switcher state, bookmarks, and download records. It turns frame hits into effects (`Load`, `OpenInternal`, `Share`, …) that the host executes against its web view.
+- The Android and iOS shells below host system web views under a native toolbar in the same layout (56dp bar, omnibox field, tab-count button, overflow menu with the Lite items), with one web view per tab and downloads handed to the system download manager on Android.
 
 | | Android | iOS |
 | --- | --- | --- |
@@ -214,17 +220,19 @@ The phone projects are in the tree. They are not published as release artifacts,
 
 Android uses compile SDK 35 and min SDK 26. `versionName` and `versionCode` follow `VERSION.md` (0.1.7 is code 1007). CI builds a debug APK, which the Android Gradle Plugin signs with the debug keystore (`gradle assembleDebug` in `mobile/android`). `tools/ios-unsigned.sh` compiles `MithuLite.swift` into an unsigned `MithuLite.app` with the iOS SDK. That is not an App Store archive. Icons for both platforms are in `assets/android`, `assets/android-lite`, and `assets/ios`.
 
+The Rust side is verified headlessly: `cargo test -p mithu-ui -p mithu-mobile` covers the mobile frame's geometry, hit-testing, and the shell model, and `cargo run -p mithu-ui --example mobile_shots -- <dir>` renders the phone frame (toolbar, menu sheets, switcher, focused omnibox; light and dark) to PNGs. Building the APK or the iOS app still needs the Android SDK or Xcode, which are not in this tree's environment; the Kotlin and Swift shells above are written against the platform SDKs and are compiled by CI, not here. A release-signed APK (an upload keystore and `bundleRelease`) and an App Store archive remain release work, as does linking Servo into the `servo` flavor.
+
 Desktop Linux, macOS, and Windows are what the GitHub releases ship.
 
 ## Project structure
 
 | Path | What it is |
 | --- | --- |
-| `crates/ui` | Shared frame, `mithu://` pages, menus, and the mark |
+| `crates/ui` | Shared desktop frame, the mobile frame (`mobile` module), `mithu://` pages, menus, and the mark |
 | `crates/text` | Noto Sans and Noto Sans Bengali, drawn in the frame |
 | `crates/shell` | Servo tabs under that frame |
 | `crates/composite` | Draws the frame over Servo's page on the GPU. Allows `unsafe` for the GL calls |
-| `crates/mobile` | Shared new-tab document for the phone shells |
+| `crates/mobile` | Phone shell model (tabs, omnibox, menu, switcher) and the shared internal pages for the phone shells |
 | `crates/host` | Win32 console attach. Allows `unsafe` for that call |
 | `app/mithu` | Full desktop window |
 | `app/mithu-lite` | Lite desktop window, one OS web view per tab |
