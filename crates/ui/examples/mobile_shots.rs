@@ -55,6 +55,7 @@ fn base(fonts: &mithu_text::FontBook) -> State<'_> {
         suggestions: Vec::new(),
         suggestion: None,
         menu_open: false,
+        menu_scroll: 0.0,
         desktop_site: false,
         toolbar_hidden: 0.0,
         switcher: false,
@@ -147,6 +148,15 @@ fn main() {
         },
     ));
     scenes.push((
+        "mobile-menu-scrolled",
+        State {
+            menu_open: true,
+            menu_scroll: 260.0,
+            dark: true,
+            ..base(&fonts)
+        },
+    ));
+    scenes.push((
         "mobile-menu-lite",
         State {
             menu_open: true,
@@ -187,7 +197,9 @@ fn main() {
         "mobile-pressed-menu-row",
         State {
             menu_open: true,
-            pointer: (200.0, 64.0 + 52.0 + 48.0 * 3.0 + 24.0),
+            // Centre of the History row: sheet top 6 + icon row 72 +
+            // three 52 DIP rows + half a row, inside the sheet.
+            pointer: (200.0, 6.0 + 72.0 + 52.0 * 3.0 + 26.0),
             pressed: true,
             ..base(&fonts)
         },

@@ -79,6 +79,15 @@ pub enum Effect {
     AddToHome(String),
     /// Open the in-page find UI.
     FindInPage,
+    /// Delete browsing data: the model has already dropped its own
+    /// history and download records; the host clears the web view's
+    /// cookies, cache, and site storage.
+    ClearData,
+    /// Read the active page aloud (the menu's listen entry): the
+    /// host runs its text-to-speech over the page.
+    ListenPage,
+    /// Show the active page in the host's reading mode.
+    ReadingMode,
     /// The desktop-site preference changed; the host reloads with the
     /// matching user agent.
     DesktopSite(bool),
@@ -94,6 +103,9 @@ pub struct Browser {
     /// Keyboard-chosen suggestion row while editing.
     pub suggestion: Option<usize>,
     pub menu_open: bool,
+    /// Overflow-menu list scroll offset (DIP), set by the host from
+    /// scroll gestures over the open sheet.
+    pub menu_scroll: f32,
     /// How much of the toolbar is scrolled off the top, in DIP
     /// (0..=[`mobile::TOOLBAR_H`]). The host feeds content scroll
     /// through [`Browser::scroll_content`] and calls
@@ -124,6 +136,7 @@ impl Browser {
             editing: false,
             suggestion: None,
             menu_open: false,
+            menu_scroll: 0.0,
             toolbar_hidden: 0.0,
             switcher_open: false,
             switcher_private: false,
@@ -387,6 +400,7 @@ impl Browser {
             suggestions: self.suggestions(),
             suggestion: self.suggestion,
             menu_open: self.menu_open,
+            menu_scroll: self.menu_scroll,
             desktop_site: self.desktop_site,
             toolbar_hidden: self.toolbar_hidden,
             switcher: self.switcher_open,
@@ -465,14 +479,15 @@ impl Browser {
 
     fn apply_menu(&mut self, action: MenuAction) -> Vec<Effect> {
         self.menu_open = false;
+        self.menu_scroll = 0.0;
         match action {
+            MenuAction::Back => self.back(),
             MenuAction::Forward => self.forward(),
             MenuAction::Reload => self.reload(),
             MenuAction::Star => {
                 self.toggle_bookmark();
                 Vec::new()
             }
-            MenuAction::PageInfo => vec![Effect::PageInfo],
             MenuAction::DownloadPage => {
                 let url = self.tab().url.clone();
                 if url.starts_with("mithu://") || url.is_empty() {
@@ -483,11 +498,30 @@ impl Browser {
             }
             MenuAction::NewTab => self.new_tab(false),
             MenuAction::PrivateTab => self.new_tab(true),
+            // Tab groups are not modelled yet: the entry opens the
+            // fresh tab a group would be created around.
+            MenuAction::NewGroup => self.new_tab(false),
             MenuAction::History => vec![Effect::OpenInternal("mithu://history".into())],
+            MenuAction::DeleteData => {
+                // The model's own records go now (bookmarks are the
+                // user's to keep, as in the reference); the host
+                // clears web-view storage via the effect.
+                self.history.clear();
+                self.downloads.clear();
+                vec![Effect::ClearData]
+            }
+            // Site controls live on the page-info surface.
+            MenuAction::SiteControls => vec![Effect::PageInfo],
             MenuAction::Downloads => vec![Effect::OpenInternal("mithu://downloads".into())],
             MenuAction::Bookmarks => vec![Effect::OpenInternal("mithu://bookmarks".into())],
+            // Recently closed and cross-device tabs live on the
+            // history page in this model.
+            MenuAction::RecentTabs => vec![Effect::OpenInternal("mithu://history".into())],
             MenuAction::Share => vec![Effect::Share(self.tab().url.clone())],
             MenuAction::Find => vec![Effect::FindInPage],
+            MenuAction::Translate => vec![Effect::OpenInternal("mithu://translate".into())],
+            MenuAction::Listen => vec![Effect::ListenPage],
+            MenuAction::ReadingMode => vec![Effect::ReadingMode],
             MenuAction::AddToHome => vec![Effect::AddToHome(self.tab().url.clone())],
             MenuAction::DesktopSite => {
                 self.desktop_site = !self.desktop_site;
@@ -595,6 +629,43 @@ mod tests {
         b.new_tab(false);
         assert!(!b.switcher_open);
         assert_eq!(b.tabs.len(), 2);
+    }
+
+    #[test]
+    fn new_menu_entries_map_to_effects() {
+        let mut b = browser();
+        b.navigate("example.com");
+        b.finish_load("Example");
+        // Site controls ride the page-info surface.
+        assert_eq!(
+            b.apply(mobile::Hit::MenuAction(MenuAction::SiteControls)),
+            vec![Effect::PageInfo]
+        );
+        assert_eq!(
+            b.apply(mobile::Hit::MenuAction(MenuAction::Translate)),
+            vec![Effect::OpenInternal("mithu://translate".into())]
+        );
+        assert_eq!(
+            b.apply(mobile::Hit::MenuAction(MenuAction::Listen)),
+            vec![Effect::ListenPage]
+        );
+        assert_eq!(
+            b.apply(mobile::Hit::MenuAction(MenuAction::ReadingMode)),
+            vec![Effect::ReadingMode]
+        );
+        // Delete browsing data clears the model's own records.
+        assert_eq!(b.history.len(), 1);
+        assert_eq!(
+            b.apply(mobile::Hit::MenuAction(MenuAction::DeleteData)),
+            vec![Effect::ClearData]
+        );
+        assert!(b.history.is_empty());
+        // The icon row's back entry walks the tab's history.
+        b.navigate("rust-lang.org");
+        assert_eq!(
+            b.apply(mobile::Hit::MenuAction(MenuAction::Back)),
+            vec![Effect::Load("https://example.com/".into())]
+        );
     }
 
     #[test]
