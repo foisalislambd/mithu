@@ -261,7 +261,28 @@ Pushing `main` publishes a GitHub Release only when that version is strictly gre
 
 [docs/ROADMAP.md](docs/ROADMAP.md) is the older note from the in-tree engine. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the Servo shell.
 
-Engine progress (Lintel, Reed, Tercel, Gable, Purlin, Transom, Eave, Wainscot) is measured by upstream test conformance, not by headline estimates; see [docs/MEASURING.md](docs/MEASURING.md).
+### Engine progress
+
+Each engine repo keeps its rules in `AGENTS.md` and its progress in `PROGRESS.md`, generated from `FEATURES.tsv` by `tools/progress.py`. One row per upstream source file. The % is (upstream lines of `done` files + half of `partial` files) / all upstream non-test lines. A file is `done` only when `tools/check.py` finds real Rust code and its tests ran and passed. Upstream test files are listed with status `test` and are not counted.
+
+| Engine | Ports | Progress |
+|---|---|--:|
+| [Wainscot](https://github.com/foisalislambd/wainscot) | PDFium (PDF) | 75.5% |
+| [Lintel](https://github.com/foisalislambd/Lintel) | V8 (JavaScript, Wasm) | 18.8% |
+| [Reed](https://github.com/foisalislambd/reed) | Blink (HTML, CSS, layout) | 45.1% |
+| [Gable](https://github.com/foisalislambd/gable) | Skia, cc, viz (2D graphics, compositor) | 27.7% |
+| [Tercel](https://github.com/foisalislambd/tercel) | Chromium net (network) | 89.9% |
+| [Transom](https://github.com/foisalislambd/transom) | Chromium media, WebRTC | 54.6% |
+| [Eave](https://github.com/foisalislambd/eave) | Chromium storage | 92.1% |
+| [Purlin](https://github.com/foisalislambd/purlin) | Chromium content, sandbox | 81.4% |
+| [Mullion](https://github.com/foisalislambd/mullion) | Flutter (UI framework) | 76.1% |
+| [Frieze](https://github.com/foisalislambd/frieze) | HarfBuzz (text shaping) | 77.4% |
+| [Canon](https://github.com/foisalislambd/canon) | ICU (internationalisation) | 65.1% |
+| [Plinth](https://github.com/foisalislambd/plinth) | LevelDB (key-value store) | 96.5% |
+| [Lantern](https://github.com/foisalislambd/lantern) | media containers (the FFmpeg format layer, from public specs) | 100.0% |
+| [Bastion](https://github.com/foisalislambd/bastion) | BoringSSL (TLS, crypto) | 58.0% |
+
+Numbers as of 2026-12-10, after the v3 honesty pass. Lantern's 100% covers its own list of 63 spec-defined units, not all of FFmpeg.
 
 ## Contributing
 
