@@ -2362,7 +2362,7 @@ fn bookmark_rects(state: &State<'_>) -> Vec<Rect> {
     rects
 }
 
-fn caption_at(width: f32, x: f32, scale: f32) -> Option<Hit> {
+pub fn caption_at(width: f32, x: f32, scale: f32) -> Option<Hit> {
     let caption = snap(CAPTION_W, scale);
     if x >= width - caption {
         Some(Hit::Close)

@@ -628,56 +628,15 @@ impl Model {
         self.tabs.iter_mut().find(|tab| tab.id == id)
     }
 
-    /// The host's raw matches for the omnibox text, in the order they
-    /// have always been produced: bookmarks first, then history
-    /// most-recent-first, deduplicated by URL. The history half reads
-    /// `prefs.history` — where `remember` records every visit — because
-    /// it carries the page titles the richer rows need.
-    fn suggestions(&self) -> Vec<chrome::Suggestion> {
-        if !self.omnibox_focused {
-            return Vec::new();
-        }
-        let needle = self.omnibox.to_ascii_lowercase();
-        if needle.is_empty() {
-            return Vec::new();
-        }
-        let mut out: Vec<chrome::Suggestion> = Vec::new();
-        for (title, url) in &self.bookmarks {
-            if title.to_ascii_lowercase().contains(&needle)
-                || url.to_ascii_lowercase().contains(&needle)
-            {
-                out.push(chrome::Suggestion::bookmark(title.clone(), url.clone()));
-            }
-        }
-        for visit in self.prefs.history.iter().rev() {
-            if out.len() >= 6 {
-                break;
-            }
-            if (visit.url.to_ascii_lowercase().contains(&needle)
-                || visit.title.to_ascii_lowercase().contains(&needle))
-                && !out.iter().any(|row| row.url == visit.url)
-            {
-                // `remember` stores the URL itself as the title when the
-                // page had none; that is not a title, so the row stays
-                // single-line instead of repeating the URL.
-                let title = if visit.title == visit.url {
-                    String::new()
-                } else {
-                    visit.title.clone()
-                };
-                out.push(chrome::Suggestion::history(title, visit.url.clone()));
-            }
-        }
-        out
-    }
-
-    /// The dropdown rows for the current omnibox text: the raw matches
-    /// shaped by the frame model (search row, cap).
     fn suggestion_list(&self) -> Vec<chrome::Suggestion> {
-        if !self.omnibox_focused {
-            return Vec::new();
-        }
-        chrome::build_suggestions(&self.omnibox, self.suggestions())
+        mithu_ui::frame::suggestion_list(
+            &self.omnibox,
+            self.omnibox_focused,
+            self.bookmarks
+                .iter()
+                .map(|(title, url)| (title.as_str(), url.as_str())),
+            &self.prefs.history,
+        )
     }
 }
 
@@ -1198,10 +1157,10 @@ impl App {
                 .collect();
         }
         if let Some(path) = command.open_path.as_deref() {
-            reveal_path(path, false);
+            mithu_ui::frame::reveal_path(path, false);
         }
         if let Some(path) = command.reveal_path.as_deref() {
-            reveal_path(path, true);
+            mithu_ui::frame::reveal_path(path, true);
         }
         if let Some(webview) = self.active_webview() {
             let _ = webview.zoom(prefs.zoom as f64);
@@ -1449,7 +1408,7 @@ impl App {
             Hit::ClearConfirm => {
                 let mut model = self.model();
                 if let Some(clear) = model.clear_data.take() {
-                    if mithu_ui::pages::command(&clear.spec(), &mut model.prefs).is_ok() {
+                    if mithu_ui::pages::command(&clear.spec(), &mut model.prefs).is_some() {
                         mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
                         mithu_ui::pages::sync_runtime(&model.prefs);
                         model.bookmarks = model
@@ -1623,15 +1582,11 @@ impl App {
         let mut model = self.model();
         let matches =
             chrome::tab_search_matches(&self.paint_state(&model).tabs, &model.tab_search_query);
-        if matches.is_empty() {
-            return;
+        if let Some(next) =
+            mithu_ui::frame::tab_search_move(model.tab_search_sel, dir, matches.len())
+        {
+            model.tab_search_sel = Some(next);
         }
-        let next = match model.tab_search_sel {
-            Some(sel) => (sel as i32 + dir).clamp(0, matches.len() as i32 - 1) as usize,
-            None if dir >= 0 => 0,
-            None => matches.len() - 1,
-        };
-        model.tab_search_sel = Some(next);
     }
 
     /// Enter in the tab-search panel: activate the selected match, or
@@ -1641,10 +1596,7 @@ impl App {
             let model = self.model();
             let matches =
                 chrome::tab_search_matches(&self.paint_state(&model).tabs, &model.tab_search_query);
-            model
-                .tab_search_sel
-                .and_then(|sel| matches.get(sel).copied())
-                .or_else(|| matches.first().copied())
+            mithu_ui::frame::tab_search_target(model.tab_search_sel, &matches)
         };
         match target {
             Some(index) => self.select_tab(index),
@@ -2121,12 +2073,7 @@ impl App {
             .map(|tab| tab.title.clone())
             .filter(|title| !title.is_empty())
             .unwrap_or_else(|| url.clone());
-        let existing = model
-            .prefs
-            .bookmarks
-            .iter()
-            .find(|mark| mark.url == url)
-            .map(|mark| (mark.title.clone(), mark.folder.clone()));
+        let existing = mithu_ui::frame::bookmark_existing(&model.prefs, &url);
         let fresh = existing.is_none();
         if fresh {
             model.bookmarks.push((title.clone(), url.clone()));
@@ -2171,16 +2118,16 @@ impl App {
         let key = mithu_ui::pages::query_escape(&item.url);
         let spec =
             format!("mithu://do?op=download&key={key}&value={action}&back=mithu://downloads");
-        if let Ok(command) = mithu_ui::pages::command(&spec, &mut model.prefs) {
+        if let Some(command) = mithu_ui::pages::command(&spec, &mut model.prefs) {
             mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
             mithu_ui::pages::sync_runtime(&model.prefs);
             model.generation += 1;
             if action == "open" {
                 if let Some(path) = command.open_path.as_deref() {
-                    reveal_path(path, false);
+                    mithu_ui::frame::reveal_path(path, false);
                 }
                 if let Some(path) = command.reveal_path.as_deref() {
-                    reveal_path(path, true);
+                    mithu_ui::frame::reveal_path(path, true);
                 }
             }
         }
@@ -2196,14 +2143,10 @@ impl App {
             model.find_count = (0, 0);
             return;
         }
-        if model.select_all {
-            model.omnibox.clear();
-            model.cursor = 0;
-            model.select_all = false;
-        }
-        let byte = byte_at(&model.omnibox, model.cursor);
-        model.omnibox.insert(byte, ch);
-        model.cursor += 1;
+        let (mut cursor, mut select_all) = (model.cursor, model.select_all);
+        mithu_ui::frame::insert_char(&mut model.omnibox, &mut cursor, &mut select_all, ch);
+        model.cursor = cursor;
+        model.select_all = select_all;
         model.suggestion = None;
     }
 
@@ -2219,18 +2162,10 @@ impl App {
         }
         // An edit makes the typed input the pending action again.
         model.suggestion = None;
-        if model.select_all {
-            model.omnibox.clear();
-            model.cursor = 0;
-            model.select_all = false;
-            return;
-        }
-        if model.cursor == 0 {
-            return;
-        }
-        model.cursor -= 1;
-        let byte = byte_at(&model.omnibox, model.cursor);
-        model.omnibox.remove(byte);
+        let (mut cursor, mut select_all) = (model.cursor, model.select_all);
+        mithu_ui::frame::backspace(&mut model.omnibox, &mut cursor, &mut select_all);
+        model.cursor = cursor;
+        model.select_all = select_all;
     }
 
     /// Step the page find in the active webview and refresh the match
@@ -2466,7 +2401,7 @@ impl App {
             bookmarked: model
                 .bookmarks
                 .iter()
-                .any(|mark| same_url(&mark.1, location)),
+                .any(|mark| mithu_ui::frame::same_url(&mark.1, location)),
             bookmarks: model.bookmarks.clone(),
             bookmarks_open: model.bookmarks_open,
             can_back: model.active().is_some_and(|tab| tab.can_back),
@@ -3215,10 +3150,13 @@ impl ApplicationHandler for App {
         {
             let mut model = self.model();
             let sig = popup_signature(&model);
-            if sig != model.popup_sig {
-                model.popup_sig = sig;
-                model.popup_since = if sig != 0 { Some(Instant::now()) } else { None };
-            }
+            model.popup_since = mithu_ui::frame::popup_transition(
+                sig,
+                model.popup_sig,
+                model.popup_since,
+                Instant::now(),
+            );
+            model.popup_sig = sig;
             if chrome::popup_animating(model.popup_since, Instant::now()) {
                 model.generation += 1;
             }
@@ -3416,35 +3354,19 @@ fn normalize_mithu(uri: &str) -> String {
 /// tracking: any change means a different popup (or none) is now
 /// the one that most recently opened.
 fn popup_signature(model: &Model) -> u64 {
-    let mut sig = 0u64;
-    if model.menu.is_some() {
-        sig |= 1 << 0;
+    mithu_ui::frame::PopupSet {
+        menu: model.menu.is_some(),
+        tab_search: model.tab_search,
+        extensions: model.extensions,
+        profile: model.profile,
+        downloads: model.downloads_open,
+        page_info: model.page_info,
+        bookmark_editor: model.bookmark_editor.is_some(),
+        group_editor: model.group_editor,
+        permission: false,
+        suggestions: model.omnibox_focused && !model.suggestion_list().is_empty(),
     }
-    if model.tab_search {
-        sig |= 1 << 1;
-    }
-    if model.extensions {
-        sig |= 1 << 2;
-    }
-    if model.profile {
-        sig |= 1 << 3;
-    }
-    if model.downloads_open {
-        sig |= 1 << 4;
-    }
-    if model.page_info {
-        sig |= 1 << 5;
-    }
-    if model.bookmark_editor.is_some() {
-        sig |= 1 << 6;
-    }
-    if model.group_editor {
-        sig |= 1 << 7;
-    }
-    if model.omnibox_focused && !model.suggestion_list().is_empty() {
-        sig |= 1 << 8;
-    }
-    sig
+    .signature()
 }
 
 fn on_ipc(shared: &Mutex<Model>, id: u64, body: &str) {
@@ -3498,26 +3420,8 @@ fn on_ipc(shared: &Mutex<Model>, id: u64, body: &str) {
 /// one lands on the bar. (Star toggles used to mutate only the mirror,
 /// so they vanished at the next prefs sync.)
 fn persist_bookmarks(model: &mut Model) {
-    let stored: std::collections::HashMap<&str, &str> = model
-        .prefs
-        .bookmarks
-        .iter()
-        .map(|mark| (mark.url.as_str(), mark.folder.as_str()))
-        .collect();
-    model.prefs.bookmarks = model
-        .bookmarks
-        .iter()
-        .map(|(title, url)| mithu_ui::pages::Bookmark {
-            title: title.clone(),
-            url: url.clone(),
-            folder: stored
-                .get(url.as_str())
-                .map(|folder| folder.to_string())
-                .unwrap_or_else(|| "Bookmarks bar".into()),
-        })
-        .collect();
-    mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
-    mithu_ui::pages::sync_runtime(&model.prefs);
+    let mirror = model.bookmarks.clone();
+    mithu_ui::frame::persist_bookmarks(&mut model.prefs, &mirror);
 }
 
 fn lock(shared: &Mutex<Model>) -> std::sync::MutexGuard<'_, Model> {
@@ -3549,31 +3453,6 @@ fn menu_labels(model: &Model) -> Vec<String> {
     mithu_ui::menus::labels(&rows, zoom)
 }
 
-fn reveal_path(path: &str, folder: bool) {
-    let target = if folder {
-        std::path::Path::new(path)
-            .parent()
-            .map(|dir| dir.to_path_buf())
-            .unwrap_or_else(|| std::path::PathBuf::from(path))
-    } else {
-        std::path::PathBuf::from(path)
-    };
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", &target.display().to_string()])
-            .spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(&target).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(&target).spawn();
-    }
-}
-
 fn parse_size(value: &str) -> Option<(f32, f32)> {
     let (w, h) = value.split_once([',', 'x'])?;
     Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
@@ -3581,17 +3460,6 @@ fn parse_size(value: &str) -> Option<(f32, f32)> {
 
 fn chrome_top(bookmarks: bool, scale: f32) -> f32 {
     chrome::chrome_height(bookmarks, scale)
-}
-
-fn byte_at(text: &str, cursor: usize) -> usize {
-    text.char_indices()
-        .nth(cursor)
-        .map(|(index, _)| index)
-        .unwrap_or(text.len())
-}
-
-fn same_url(left: &str, right: &str) -> bool {
-    left.trim_end_matches('/') == right.trim_end_matches('/')
 }
 
 fn json_field(body: &str, key: &str) -> Option<String> {
