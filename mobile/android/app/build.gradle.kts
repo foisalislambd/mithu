@@ -26,8 +26,8 @@ android {
         applicationId = "org.mithu.lite"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3000
-        versionName = "0.3.0"
+        versionCode = 3001
+        versionName = "0.3.1"
     }
 
     flavorDimensions += "engine"
