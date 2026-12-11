@@ -9,6 +9,7 @@ use url::Url;
 pub mod brand;
 pub mod chrome;
 pub mod clipboard;
+pub mod frame;
 pub mod icons;
 pub mod memory;
 pub mod menus;

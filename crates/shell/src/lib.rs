@@ -616,52 +616,29 @@ impl Browser {
     /// the set of open popups changes, the newest entrance starts
     /// now; while an entrance runs, keep repainting so it plays out.
     fn note_popup_transitions(&mut self) {
-        let sig = self.popup_signature();
-        if sig != self.popup_sig {
-            self.popup_sig = sig;
-            self.popup_since = if sig != 0 { Some(Instant::now()) } else { None };
+        let sig = mithu_ui::frame::PopupSet {
+            menu: self.menu.is_some(),
+            tab_search: self.tab_search,
+            extensions: self.extensions_open,
+            profile: self.profile_open,
+            downloads: self.downloads_open,
+            page_info: self.page_info_open,
+            bookmark_editor: self.bookmark_editor.is_some(),
+            group_editor: self.group_editor,
+            permission: !self.permission_prompt.is_empty(),
+            suggestions: self.omnibox_focused && !self.suggestion_list().is_empty(),
         }
+        .signature();
+        self.popup_since = mithu_ui::frame::popup_transition(
+            sig,
+            self.popup_sig,
+            self.popup_since,
+            Instant::now(),
+        );
+        self.popup_sig = sig;
         if chrome::popup_animating(self.popup_since, Instant::now()) {
             self.bump();
         }
-    }
-
-    /// A signature of the open-popup set: any change means a
-    /// different popup (or none) most recently opened. The submenu
-    /// is excluded on purpose - it rides its parent menu's entrance.
-    fn popup_signature(&self) -> u64 {
-        let mut sig = 0u64;
-        if self.menu.is_some() {
-            sig |= 1 << 0;
-        }
-        if self.tab_search {
-            sig |= 1 << 1;
-        }
-        if self.extensions_open {
-            sig |= 1 << 2;
-        }
-        if self.profile_open {
-            sig |= 1 << 3;
-        }
-        if self.downloads_open {
-            sig |= 1 << 4;
-        }
-        if self.page_info_open {
-            sig |= 1 << 5;
-        }
-        if self.bookmark_editor.is_some() {
-            sig |= 1 << 6;
-        }
-        if self.group_editor {
-            sig |= 1 << 7;
-        }
-        if !self.permission_prompt.is_empty() {
-            sig |= 1 << 8;
-        }
-        if self.omnibox_focused && !self.suggestion_list().is_empty() {
-            sig |= 1 << 9;
-        }
-        sig
     }
 
     pub fn content_revision(&self) -> u64 {
@@ -707,7 +684,7 @@ impl Browser {
         if want.starts_with("http") {
             return done && have.starts_with("http") && self.painted.load(Ordering::SeqCst);
         }
-        done && same_url(have, want)
+        done && mithu_ui::frame::same_url(have, want)
     }
 
     pub fn hold_status(&self) -> String {
@@ -1027,12 +1004,7 @@ impl Browser {
             self.bump();
             return;
         }
-        let existing = self
-            .prefs
-            .bookmarks
-            .iter()
-            .find(|mark| mark.url == url)
-            .map(|mark| (mark.title.clone(), mark.folder.clone()));
+        let existing = mithu_ui::frame::bookmark_existing(&self.prefs, &url);
         let fresh = existing.is_none();
         if fresh {
             self.bookmarks.push(Bookmark {
@@ -1054,25 +1026,12 @@ impl Browser {
     /// new one lands on the bar. (Star toggles used to mutate only the
     /// mirror, so they vanished at the next `apply_prefs`.)
     fn persist_bookmarks(&mut self) {
-        let stored: std::collections::HashMap<&str, &str> = self
-            .prefs
+        let mirror: Vec<(String, String)> = self
             .bookmarks
             .iter()
-            .map(|mark| (mark.url.as_str(), mark.folder.as_str()))
+            .map(|mark| (mark.title.clone(), mark.url.clone()))
             .collect();
-        self.prefs.bookmarks = self
-            .bookmarks
-            .iter()
-            .map(|mark| mithu_ui::pages::Bookmark {
-                title: mark.title.clone(),
-                url: mark.url.clone(),
-                folder: stored
-                    .get(mark.url.as_str())
-                    .map(|folder| folder.to_string())
-                    .unwrap_or_else(|| "Bookmarks bar".into()),
-            })
-            .collect();
-        mithu_ui::pages::save(&mithu_ui::pages::path(), &self.prefs);
+        mithu_ui::frame::persist_bookmarks(&mut self.prefs, &mirror);
     }
 
     /// The editor's Done: store the edited name and close.
@@ -1150,12 +1109,12 @@ impl Browser {
         let key = mithu_ui::pages::query_escape(&item.url);
         let spec =
             format!("mithu://do?op=download&key={key}&value={action}&back=mithu://downloads");
-        if let Ok(redirect) = mithu_ui::pages::command(&spec, &mut self.prefs) {
+        if let Some(redirect) = mithu_ui::pages::command(&spec, &mut self.prefs) {
             mithu_ui::pages::save(&mithu_ui::pages::path(), &self.prefs);
             self.apply_prefs();
             if action == "open" {
                 if let Some(target) = redirect.open_path.or(redirect.reveal_path) {
-                    let _ = open::that(target);
+                    mithu_ui::frame::reveal_path(&target, false);
                 }
             }
         }
@@ -1230,16 +1189,9 @@ impl Browser {
     /// the filtered list.
     pub fn tab_search_move(&mut self, dir: i32) {
         let matches = self.tab_search_matches();
-        if matches.is_empty() {
-            return;
-        }
-        let next = match self.tab_search_sel {
-            Some(sel) => (sel as i32 + dir).clamp(0, matches.len() as i32 - 1) as usize,
-            None if dir >= 0 => 0,
-            None => matches.len() - 1,
-        };
-        if self.tab_search_sel != Some(next) {
-            self.tab_search_sel = Some(next);
+        let next = mithu_ui::frame::tab_search_move(self.tab_search_sel, dir, matches.len());
+        if next.is_some() && self.tab_search_sel != next {
+            self.tab_search_sel = next;
             self.bump();
         }
     }
@@ -1248,11 +1200,7 @@ impl Browser {
     /// the first match when nothing is selected, closing the panel.
     pub fn tab_search_submit(&mut self) {
         let matches = self.tab_search_matches();
-        let target = self
-            .tab_search_sel
-            .and_then(|sel| matches.get(sel).copied())
-            .or_else(|| matches.first().copied());
-        match target {
+        match mithu_ui::frame::tab_search_target(self.tab_search_sel, &matches) {
             Some(index) => self.activate_tab(index),
             None => self.close_tab_search(),
         }
@@ -1306,34 +1254,25 @@ impl Browser {
     }
 
     pub fn insert_char(&mut self, ch: char) {
-        if self.select_all {
-            self.omnibox.clear();
-            self.cursor = 0;
-            self.select_all = false;
-        }
-        let byte = self.byte_at(self.cursor);
-        self.omnibox.insert(byte, ch);
-        self.cursor += 1;
+        mithu_ui::frame::insert_char(
+            &mut self.omnibox,
+            &mut self.cursor,
+            &mut self.select_all,
+            ch,
+        );
         self.refresh_suggestions();
         self.bump();
     }
 
     pub fn backspace(&mut self) {
-        if self.select_all {
-            self.omnibox.clear();
-            self.cursor = 0;
-            self.select_all = false;
+        if mithu_ui::frame::backspace(
+            &mut self.omnibox,
+            &mut self.cursor,
+            &mut self.select_all,
+        ) {
+            self.refresh_suggestions();
             self.bump();
-            return;
         }
-        if self.cursor == 0 {
-            return;
-        }
-        self.cursor -= 1;
-        let byte = self.byte_at(self.cursor);
-        self.omnibox.remove(byte);
-        self.refresh_suggestions();
-        self.bump();
     }
 
     pub fn select_all_text(&mut self) {
@@ -1699,7 +1638,7 @@ impl Browser {
             Click::ClearCancel => self.cancel_clear_data(),
             Click::ClearConfirm => {
                 if let Some(clear) = self.clear_data.take() {
-                    if mithu_ui::pages::command(&clear.spec(), &mut self.prefs).is_ok() {
+                    if mithu_ui::pages::command(&clear.spec(), &mut self.prefs).is_some() {
                         mithu_ui::pages::save(&mithu_ui::pages::path(), &self.prefs);
                         self.apply_prefs();
                     }
@@ -2463,10 +2402,10 @@ impl Browser {
             mithu_ui::pages::save(&mithu_ui::pages::path(), &self.prefs);
             self.apply_prefs();
             if let Some(path) = &command.open_path {
-                reveal_path(path, false);
+                mithu_ui::frame::reveal_path(path, false);
             }
             if let Some(path) = &command.reveal_path {
-                reveal_path(path, true);
+                mithu_ui::frame::reveal_path(path, true);
             }
             self.present_document(&command.redirect);
             return;
@@ -3014,57 +2953,15 @@ impl Browser {
         self.bump();
     }
 
-    /// The host's raw matches for the omnibox text, in the order they
-    /// have always been produced: bookmarks first, then history
-    /// most-recent-first, deduplicated by URL. The history half reads
-    /// `prefs.history` — where `remember` records every visit at the
-    /// moment it also lands in `visits` — because it carries the page
-    /// titles the richer rows need.
-    fn suggestions(&self) -> Vec<chrome::Suggestion> {
-        if !self.omnibox_focused {
-            return Vec::new();
-        }
-        let needle = self.omnibox.to_ascii_lowercase();
-        let mut out: Vec<chrome::Suggestion> = Vec::new();
-        for mark in &self.bookmarks {
-            if mark.url.to_ascii_lowercase().contains(&needle)
-                || mark.title.to_ascii_lowercase().contains(&needle)
-            {
-                out.push(chrome::Suggestion::bookmark(
-                    mark.title.clone(),
-                    mark.url.clone(),
-                ));
-            }
-        }
-        for visit in self.prefs.history.iter().rev() {
-            if out.len() >= 6 {
-                break;
-            }
-            if (visit.url.to_ascii_lowercase().contains(&needle)
-                || visit.title.to_ascii_lowercase().contains(&needle))
-                && !out.iter().any(|row| row.url == visit.url)
-            {
-                // `remember` stores the URL itself as the title when the
-                // page had none; that is not a title, so the row stays
-                // single-line instead of repeating the URL.
-                let title = if visit.title == visit.url {
-                    String::new()
-                } else {
-                    visit.title.clone()
-                };
-                out.push(chrome::Suggestion::history(title, visit.url.clone()));
-            }
-        }
-        out
-    }
-
-    /// The dropdown rows for the current omnibox text: the raw matches
-    /// shaped by the frame model (search row, cap).
     fn suggestion_list(&self) -> Vec<chrome::Suggestion> {
-        if !self.omnibox_focused {
-            return Vec::new();
-        }
-        chrome::build_suggestions(&self.omnibox, self.suggestions())
+        mithu_ui::frame::suggestion_list(
+            &self.omnibox,
+            self.omnibox_focused,
+            self.bookmarks
+                .iter()
+                .map(|mark| (mark.title.as_str(), mark.url.as_str())),
+            &self.prefs.history,
+        )
     }
 
     /// The inline completion pending for the current text: one exists
@@ -3082,14 +2979,6 @@ impl Browser {
         // explicit selection belonged to the previous text. (This used
         // to select row 0 here, which hijacked Enter to the first match.)
         self.suggestion = None;
-    }
-
-    fn byte_at(&self, cursor: usize) -> usize {
-        self.omnibox
-            .char_indices()
-            .nth(cursor)
-            .map(|(index, _)| index)
-            .unwrap_or(self.omnibox.len())
     }
 
     fn bump(&mut self) {
@@ -3570,49 +3459,12 @@ fn write_page(document: &mithu_ui::pages::Document) -> Url {
     Url::from_file_path(&path).unwrap_or_else(|_| Url::parse("about:blank").expect("blank"))
 }
 
-fn reveal_path(path: &str, folder: bool) {
-    let target = if folder {
-        std::path::Path::new(path).parent().map(|dir| dir.to_path_buf()).unwrap_or_else(|| std::path::PathBuf::from(path))
-    } else {
-        std::path::PathBuf::from(path)
-    };
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("cmd").args(["/C", "start", "", &target.display().to_string()]).spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(&target).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(&target).spawn();
-    }
-}
-
 fn start_url() -> Url {
     Url::parse("about:blank").expect("about:blank")
 }
 
 fn parse_location(input: &str) -> Url {
     mithu_ui::parse_location(input)
-}
-
-#[cfg(test)]
-fn caption_hit(width: f32, x: f32) -> Option<FrameHit> {
-    if x >= width - CAPTION_W {
-        Some(FrameHit::Close)
-    } else if x >= width - CAPTION_W * 2.0 {
-        Some(FrameHit::Maximize)
-    } else if x >= width - CAPTION_W * 3.0 {
-        Some(FrameHit::Minimize)
-    } else {
-        None
-    }
-}
-
-fn same_url(left: &str, right: &str) -> bool {
-    left.trim_end_matches('/') == right.trim_end_matches('/')
 }
 
 fn display_title(url: &str) -> String {
@@ -3756,10 +3608,19 @@ mod tests {
 
     #[test]
     fn close_button_is_the_window_corner() {
-        assert_eq!(caption_hit(1280.0, 1260.0), Some(FrameHit::Close));
-        assert_eq!(caption_hit(1280.0, 1200.0), Some(FrameHit::Maximize));
-        assert_eq!(caption_hit(1280.0, 1160.0), Some(FrameHit::Minimize));
-        assert_eq!(caption_hit(1280.0, 1100.0), None);
+        assert_eq!(
+            chrome::caption_at(1280.0, 1260.0, 1.0),
+            Some(chrome::Hit::Close)
+        );
+        assert_eq!(
+            chrome::caption_at(1280.0, 1200.0, 1.0),
+            Some(chrome::Hit::Maximize)
+        );
+        assert_eq!(
+            chrome::caption_at(1280.0, 1160.0, 1.0),
+            Some(chrome::Hit::Minimize)
+        );
+        assert_eq!(chrome::caption_at(1280.0, 1100.0, 1.0), None);
     }
 
     #[test]
