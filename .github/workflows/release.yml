@@ -4,7 +4,8 @@ name: Release
 # semver is strictly greater than the newest v* tag. Cargo.toml is not part of
 # the gate: each build runs tools/version.py sync first. Equal, lower, or an
 # existing tag skips with success. workflow_dispatch uses the same gate.
-# Builds the Servo browser and Mithu Lite for Linux, macOS, and Windows.
+# Builds the Servo browser and Mithu Lite for Linux, macOS, and Windows,
+# plus the Android APK and the unsigned iOS app bundle.
 
 on:
   push:
@@ -170,9 +171,75 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.binary }}
 
+  android:
+    name: mithu-android-apk
+    needs: gate
+    if: needs.gate.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: false
+          fetch-depth: 1
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Sync version from VERSION.md
+        run: python3 tools/version.py sync
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platforms;android-35 build-tools;35.0.0 platform-tools
+          log-accepted-android-sdk-licenses: false
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.11.1"
+          cache-provider: basic
+      - name: Build the APK
+        working-directory: mobile/android
+        run: gradle assembleDebug --no-daemon
+      - name: Name the APK for the release
+        run: |
+          set -eu
+          apk=$(find mobile/android/app/build/outputs/apk -name '*.apk' | head -1)
+          test -n "$apk"
+          cp "$apk" mithu-android.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mithu-android-apk
+          path: mithu-android.apk
+          if-no-files-found: error
+
+  ios:
+    name: mithu-ios-unsigned
+    needs: gate
+    if: needs.gate.outputs.release == 'true'
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: false
+          fetch-depth: 1
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Sync version from VERSION.md
+        run: python3 tools/version.py sync
+      - name: Compile the unsigned iOS app
+        run: sh tools/ios-unsigned.sh
+      - name: Zip the app bundle
+        run: |
+          set -eu
+          ditto -c -k --keepParent target/ios/MithuLite.app mithu-ios-unsigned.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mithu-ios-unsigned
+          path: mithu-ios-unsigned.zip
+          if-no-files-found: error
+
+
   publish:
-    needs: [gate, full, lite]
-    if: needs.gate.outputs.release == 'true' && needs.full.result == 'success' && needs.lite.result == 'success'
+    needs: [gate, full, lite, android, ios]
+    if: needs.gate.outputs.release == 'true' && needs.full.result == 'success' && needs.lite.result == 'success' && needs.android.result == 'success' && needs.ios.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -204,6 +271,8 @@ jobs:
           cp dist/mithu-lite-linux-x64/mithu-lite release/mithu-lite-linux-x64
           cp dist/mithu-lite-macos/mithu-lite release/mithu-lite-macos
           cp dist/mithu-lite-windows-x64/mithu-lite.exe release/mithu-lite-windows-x64.exe
+          cp dist/mithu-android-apk/mithu-android.apk release/mithu-android.apk
+          cp dist/mithu-ios-unsigned/mithu-ios-unsigned.zip release/mithu-ios-unsigned.zip
           chmod +x release/mithu-linux-x64 release/mithu-macos release/mithu-lite-linux-x64 release/mithu-lite-macos
           (cd release && sha256sum -- * > SHA256SUMS)
           prerelease=()
