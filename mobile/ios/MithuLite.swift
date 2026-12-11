@@ -131,7 +131,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, UITextFieldD
         guard webs.indices.contains(index) else { return }
         webs[index].removeFromSuperview()
         webs.remove(at: index)
-        if webs.isEmpty() {
+        if webs.isEmpty {
             openTab(bundlePage("newtab"))
         } else {
             selectTab(min(index, webs.count - 1))

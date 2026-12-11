@@ -863,6 +863,10 @@ impl App {
                     // wry's `http://mithu.<page>` workaround, which
                     // `load_url` does not apply. Route it through the
                     // frame so it loads the workaround form instead.
+                    // Only where the scheme cannot navigate natively:
+                    // intercepting it on Linux would cancel our own
+                    // load_url and loop through the frame forever.
+                    #[cfg(any(target_os = "windows", target_os = "android"))]
                     if url.starts_with("mithu://") {
                         model.navigate = Some(url);
                         return false;
