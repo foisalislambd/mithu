@@ -2,7 +2,7 @@
 
 Mithu follows the first line of `VERSION.md`. Dates are the day the release is tagged.
 
-## Unreleased
+## 0.3.1
 
 The frame's painted controls now work. The find bar's buttons are clickable, and its match count is real where the engine reports one: Lite counts matches in the page text, while Servo's `window.find` reports only found or not found, so the Servo edition's count stays 0/0. The omnibox security chip opens a page-info bubble. A downloads button by the toolbar opens a bubble with each download's size and progress, with open, cancel, retry, and remove; the downloads page shows the same actions. The star and Ctrl+D open a bookmark editor bubble (name, folder, Remove, Done) instead of toggling silently, and a bookmark added from the star is now saved — before this, star changes in both editions were kept only in memory and were lost. A zoom bubble shows the level as it changes. Delete browsing data is a dialog with time ranges and data types in both editions.
 
