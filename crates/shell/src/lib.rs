@@ -1015,6 +1015,10 @@ impl Browser {
         }
         let (title, folder) = existing.unwrap_or_else(|| (self.title(), "Bookmarks bar".into()));
         self.bookmark_editor = Some(chrome::BookmarkEditor::new(&url, &title, &folder, fresh));
+        if fresh {
+            // First bookmark: the bar appears, content shifts down.
+            self.resize_active();
+        }
         self.field = Field::BookmarkName;
         self.omnibox_focused = false;
         self.find_focused = false;
@@ -1063,6 +1067,8 @@ impl Browser {
         }
         self.bookmarks.retain(|mark| mark.url != editor.url);
         self.persist_bookmarks();
+        // Last bookmark gone: the bar hides, content shifts up.
+        self.resize_active();
         self.bump();
     }
 
@@ -2486,7 +2492,7 @@ impl Browser {
     }
 
     fn content_top(&self) -> f32 {
-        chrome::chrome_height(self.bookmarks_open, self.scale)
+        chrome::chrome_height(chrome::bookmarks_bar_visible(self.bookmarks_open, !self.bookmarks.is_empty()), self.scale)
     }
 
     fn content_point(&self, x: f32, y: f32) -> Option<(f32, f32)> {

@@ -1133,7 +1133,7 @@ pub fn paint(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     // The bookmarks bar paints before the suggestion card: the dropdown
     // hangs over the bar, and its card must cover the chips there (the
     // rows themselves paint later, with the other overlays).
-    if state.bookmarks_open {
+    if bookmarks_bar_visible(state.bookmarks_open, !state.bookmarks.is_empty()) {
         paint_bookmarks(pixels, width, height, state);
     }
 
@@ -1931,7 +1931,7 @@ pub fn hit(state: &State<'_>, x: f32, y: f32) -> Hit {
         }
         return Hit::None;
     }
-    if state.bookmarks_open && y < tab_h + tool_h + book_h {
+    if bookmarks_bar_visible(state.bookmarks_open, !state.bookmarks.is_empty()) && y < tab_h + tool_h + book_h {
         for (index, rect) in bookmark_rects(state).into_iter().enumerate() {
             if rect.contains(x, y) {
                 return Hit::Bookmark(index);
@@ -2041,6 +2041,14 @@ fn shallow<'a>(state: &State<'a>) -> State<'a> {
     }
 }
 
+/// The bookmarks bar shows only when it is switched on AND at least
+/// one bookmark exists: with no bookmarks the section hides entirely
+/// and takes no layout space. Adding the first bookmark (or removing
+/// the last) flips this immediately.
+pub fn bookmarks_bar_visible(bookmarks_open: bool, has_bookmarks: bool) -> bool {
+    bookmarks_open && has_bookmarks
+}
+
 pub fn chrome_height(bookmarks_open: bool, scale: f32) -> f32 {
     let scale = unit(scale);
     let mut top = snap(TAB_H, scale) + snap(TOOLBAR_H, scale);
@@ -2051,7 +2059,10 @@ pub fn chrome_height(bookmarks_open: bool, scale: f32) -> f32 {
 }
 
 pub fn content_chrome(state: &State<'_>) -> f32 {
-    chrome_height(state.bookmarks_open, state.scale)
+    chrome_height(
+        bookmarks_bar_visible(state.bookmarks_open, !state.bookmarks.is_empty()),
+        state.scale,
+    )
 }
 
 fn unit(scale: f32) -> f32 {
@@ -4359,6 +4370,10 @@ mod tests {
         assert_eq!(1280.0 - tools.menu.right(), 6.0);
         assert_eq!(chrome_height(false, 1.0), TAB_H + 46.0);
         assert_eq!(chrome_height(true, 1.0), TAB_H + 46.0 + 34.0);
+        // No bookmarks: the bar hides and takes no space, even when on.
+        assert!(!bookmarks_bar_visible(true, false));
+        assert!(!bookmarks_bar_visible(false, true));
+        assert!(bookmarks_bar_visible(true, true));
     }
 
     #[test]

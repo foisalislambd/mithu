@@ -934,7 +934,7 @@ impl App {
 
     fn content_rect(&self) -> Rect {
         let model = self.model();
-        let top = chrome_top(model.bookmarks_open, self.scale);
+        let top = chrome_top(chrome::bookmarks_bar_visible(model.bookmarks_open, !model.bookmarks.is_empty()), self.scale);
         Rect {
             position: WryPos::new(0, top as i32).into(),
             size: WrySize::new(
@@ -951,7 +951,7 @@ impl App {
             let active = model.active().map(|tab| tab.id);
             (
                 active,
-                chrome_top(model.bookmarks_open, self.scale),
+                chrome_top(chrome::bookmarks_bar_visible(model.bookmarks_open, !model.bookmarks.is_empty()), self.scale),
                 self.config.width,
                 self.config.height,
             )
@@ -2083,6 +2083,11 @@ impl App {
         model.bookmark_editor = Some(chrome::BookmarkEditor::new(&url, &name, &folder, fresh));
         model.omnibox_focused = false;
         model.find_focused = false;
+        drop(model);
+        if fresh {
+            // First bookmark: the bar appears, content shifts down.
+            self.apply_bounds();
+        }
     }
 
     /// The bookmark editor's Done: store the edited name and close.
@@ -2105,6 +2110,9 @@ impl App {
         };
         model.bookmarks.retain(|mark| mark.1 != editor.url);
         persist_bookmarks(&mut model);
+        drop(model);
+        // Last bookmark gone: the bar hides, content shifts up.
+        self.apply_bounds();
     }
 
     /// Run one downloads-bubble action through the shared command
@@ -2585,7 +2593,7 @@ impl App {
     /// coordinates (physical pixels); the frame position adds the chrome
     /// height the webview sits under.
     fn open_context_menu(&mut self, x: f32, y: f32, link: String, image: String) {
-        let top = chrome_top(self.model().bookmarks_open, self.scale);
+        let top = chrome_top(chrome::bookmarks_bar_visible(self.model().bookmarks_open, !self.model().bookmarks.is_empty()), self.scale);
         {
             let mut model = self.model();
             model.context_link = link.clone();
