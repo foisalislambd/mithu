@@ -252,10 +252,15 @@ mod tests {
             group_editor: false,
             permission_prompt: "",
         };
+        // Bar switched on but no bookmarks: section hidden, no space.
+        assert_eq!(chrome::content_chrome(&state), TAB_H + TOOLBAR_H);
+        let mut with_bookmark = state;
+        with_bookmark.bookmarks = vec![("Example".into(), "https://example.com/".into())];
         assert_eq!(
-            chrome::content_chrome(&state),
+            chrome::content_chrome(&with_bookmark),
             TAB_H + TOOLBAR_H + BOOKMARK_BAR_H
         );
+        let state = with_bookmark;
         let mut pixels = vec![0u32; 1280 * 800];
         chrome::paint(&mut pixels, 1280, 800, &state);
         assert!(pixels.iter().any(|pixel| *pixel != 0));
