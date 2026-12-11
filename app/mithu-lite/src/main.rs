@@ -818,6 +818,10 @@ impl App {
             .with_devtools(true)
             .with_bounds(bounds)
             .with_visible(false)
+            // A fresh webview paints its default background until the first
+            // document commits; on Windows that default is near-black, so a
+            // slow or failed internal-page load looked like a black page.
+            .with_background_color((255, 255, 255, 255))
             .with_focused(false)
             .with_initialization_script(INIT_SCRIPT)
             .with_ipc_handler({
@@ -853,6 +857,20 @@ impl App {
                     {
                         model.navigate = Some(url);
                         return false;
+                    }
+                    // A raw `mithu://` link inside a page cannot navigate
+                    // on Windows: WebView2 only knows the scheme through
+                    // wry's `http://mithu.<page>` workaround, which
+                    // `load_url` does not apply. Route it through the
+                    // frame so it loads the workaround form instead.
+                    if url.starts_with("mithu://") {
+                        model.navigate = Some(url);
+                        return false;
+                    }
+                    // Our own workaround load: let it through without
+                    // replacing the tab's `mithu://` URL.
+                    if url.starts_with("http://mithu.") || url.starts_with("https://mithu.") {
+                        return true;
                     }
                     if let Some(tab) = model.tab_mut(id) {
                         if url.starts_with("http://") || url.starts_with("https://") {
@@ -1106,7 +1124,7 @@ impl App {
             }
             self.apply_bounds();
             if let Some(webview) = self.active_webview() {
-                if let Err(error) = webview.load_url(&document.url) {
+                if let Err(error) = webview.load_url(&webview_load_url(&document.url)) {
                     eprintln!("mithu-lite: navigation failed: {error}");
                 }
             }
@@ -3189,6 +3207,10 @@ impl ApplicationHandler for App {
 }
 
 fn on_load(shared: &Mutex<Model>, id: u64, event: PageLoadEvent, url: &str) {
+    // Windows reports internal pages in wry's workaround form
+    // (`http://mithu.newtab/`); the tab and omnibox keep `mithu://newtab`.
+    let normalized = normalize_mithu(url);
+    let url = normalized.as_str();
     let mut model = lock(shared);
     let is_active = model.active().is_some_and(|tab| tab.id == id);
     let focused = model.omnibox_focused;
@@ -3335,6 +3357,43 @@ fn html_response(html: String) -> wry::http::Response<Cow<'static, [u8]>> {
 
 fn empty_response() -> wry::http::Response<Cow<'static, [u8]>> {
     wry::http::Response::new(Cow::Owned(Vec::new()))
+}
+
+/// The URL to hand the webview for an internal document.
+///
+/// wry applies its custom-protocol workaround (`mithu://newtab` becomes
+/// `http://mithu.newtab/`) only for the builder's initial URL, not for
+/// `WebView::load_url`, which on Windows calls WebView2 `Navigate`
+/// directly. `Navigate("mithu://newtab")` fails there because WebView2
+/// has no such scheme, leaving a blank near-black page. Load the
+/// workaround form ourselves on Windows; the scheme handler's filter
+/// matches `http://mithu.*` and [`normalize_mithu`] maps it back.
+/// Linux/macOS webviews know the scheme natively.
+fn webview_load_url(url: &str) -> String {
+    #[cfg(any(target_os = "windows", target_os = "android"))]
+    {
+        mithu_workaround_url(url)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "android")))]
+    {
+        url.to_string()
+    }
+}
+
+fn mithu_workaround_url(url: &str) -> String {
+    let Some(rest) = url.strip_prefix("mithu://") else {
+        return url.to_string();
+    };
+    if rest.is_empty() {
+        return "http://mithu.newtab/".to_string();
+    }
+    // `mithu://settings/autofill` -> `http://mithu.settings/autofill`;
+    // a bare page needs a path so the host parses as `mithu.<page>`.
+    let (host, tail) = match rest.find(['/', '?', '#']) {
+        Some(at) => (&rest[..at], &rest[at..]),
+        None => (rest, "/"),
+    };
+    format!("http://mithu.{host}{tail}")
 }
 
 /// WebKit and WebView2 sometimes rewrite `mithu://downloads` before the
@@ -3731,6 +3790,29 @@ mod tests {
         assert_eq!(
             normalize_mithu("http://mithu.downloads/"),
             "mithu://downloads"
+        );
+        // Windows loads internal pages in wry's workaround form; the
+        // handler and the tab URL map it back to `mithu://`.
+        assert_eq!(mithu_workaround_url("mithu://newtab"), "http://mithu.newtab/");
+        assert_eq!(
+            mithu_workaround_url("mithu://settings/autofill"),
+            "http://mithu.settings/autofill"
+        );
+        assert_eq!(
+            mithu_workaround_url("mithu://downloads?q=a"),
+            "http://mithu.downloads?q=a"
+        );
+        assert_eq!(
+            mithu_workaround_url("https://example.com/"),
+            "https://example.com/"
+        );
+        assert_eq!(
+            normalize_mithu(&mithu_workaround_url("mithu://newtab")),
+            "mithu://newtab"
+        );
+        assert_eq!(
+            normalize_mithu(&mithu_workaround_url("mithu://settings/autofill")),
+            "mithu://settings/autofill"
         );
         let icon = page_favicon("mithu://downloads", "Downloads").expect("downloads icon");
         let history = page_favicon("mithu://history", "History").expect("history icon");
