@@ -203,17 +203,21 @@ jobs:
           cache-provider: basic
       - name: Build the APK
         working-directory: mobile/android
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleLiteDebug assembleServoDebug --no-daemon
       - name: Name the APK for the release
         run: |
           set -eu
-          apk=$(find mobile/android/app/build/outputs/apk -name '*.apk' | head -1)
-          test -n "$apk"
-          cp "$apk" mithu-android.apk
+          lite=$(find mobile/android/app/build/outputs/apk/lite -name '*.apk' | head -1)
+          servo=$(find mobile/android/app/build/outputs/apk/servo -name '*.apk' | head -1)
+          test -n "$lite" && test -n "$servo"
+          cp "$lite" mithu-lite-android.apk
+          cp "$servo" mithu-android.apk
       - uses: actions/upload-artifact@v7
         with:
           name: mithu-android-apk
-          path: mithu-android.apk
+          path: |
+            mithu-android.apk
+            mithu-lite-android.apk
           if-no-files-found: error
 
   ios:
@@ -277,6 +281,7 @@ jobs:
           cp dist/mithu-lite-macos/mithu-lite release/mithu-lite-macos
           cp dist/mithu-lite-windows-x64/mithu-lite.exe release/mithu-lite-windows-x64.exe
           cp dist/mithu-android-apk/mithu-android.apk release/mithu-android.apk
+          cp dist/mithu-android-apk/mithu-lite-android.apk release/mithu-lite-android.apk
           cp dist/mithu-ios-unsigned/mithu-ios-unsigned.zip release/mithu-ios-unsigned.zip
           chmod +x release/mithu-linux-x64 release/mithu-macos release/mithu-lite-linux-x64 release/mithu-lite-macos
           (cd release && sha256sum -- * > SHA256SUMS)
