@@ -168,7 +168,7 @@ class MainActivity : AppCompatActivity() {
  private fun showMenu(anchor:View){val m=PopupMenu(this,anchor);val t=tabs.getOrNull(current)
   val items=listOf("New tab","New incognito tab","History","Downloads","Bookmarks","☆ Add bookmark","Share","Find in page",
    "Desktop site: ${if(t?.desktop==true)"On" else "Off"}","Zoom: $zoom%","Dark mode: ${if(dark)"On" else "Off"}",
-   "Site permissions","Clear browsing data","Settings","Help & feedback")
+   "Site permissions","Clear browsing data","Settings","Help & feedback","About Mithu")
   items.forEachIndexed{i,s->m.menu.add(0,i,i,s)}
   m.setOnMenuItemClickListener{when(it.itemId){
    0->openTab(assetUrl("newtab.html"),false);1->openTab(assetUrl("newtab.html"),true)
@@ -177,7 +177,7 @@ class MainActivity : AppCompatActivity() {
    6->share();7->{findBar.visibility=View.VISIBLE;findInput.requestFocus()}
    8->{t?.let{x->x.desktop=!x.desktop;applyDesktop(x)}}
    9->showZoom();10->{dark=!dark;prefs.edit().putBoolean("dark",dark).apply();recreate()}
-   11->showPermissions();12->clearData();13->showSettings();14->load(assetUrl("settings.html"))};true};m.show()}
+   11->showPermissions();12->clearData();13->showSettings();14->load(assetUrl("settings.html"));15->showAbout()};true};m.show()}
  private fun share(){val u=tabs.getOrNull(current)?.web?.url?:return
   startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply{type="text/plain";putExtra(Intent.EXTRA_TEXT,u)
    putExtra(Intent.EXTRA_SUBJECT,tabs[current].title)},"Share"))}
@@ -199,7 +199,7 @@ class MainActivity : AppCompatActivity() {
    0->{dark=!dark;prefs.edit().putBoolean("dark",dark).apply();recreate()}
    1->{desktopDefault=!desktopDefault;prefs.edit().putBoolean("desktop",desktopDefault).apply();toast("Saved")}
    2->showZoom();3->toast("DuckDuckGo");4->clearData()
-   5->AlertDialog.Builder(this).setTitle("About").setMessage("Mithu — lightweight, fast, powerful browser.\nApache-2.0.").setPositiveButton("OK",null).show()}}.show()}
+   5->showAbout()}}.show()}
  private fun showDownloads(){val a=list("downloads");val items=(a.length()-1 downTo 0).map{a.optJSONObject(it)}
   if(items.isEmpty()){toast("No downloads yet");return}
   AlertDialog.Builder(this).setTitle("Downloads").setItems(items.map{it?.optString("title")}.toTypedArray()){_,_->
@@ -215,4 +215,14 @@ class MainActivity : AppCompatActivity() {
    (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
    addEntry("downloads",name,url); toast("Downloading $name")
   }catch(e:Exception){toast("Download failed")}}
+ private fun showAbout(){
+  val version=try{packageManager.getPackageInfo(packageName,0).versionName}catch(e:Exception){"0.3.6"}
+  val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(24),dp(16),dp(24),dp(8));gravity=android.view.Gravity.CENTER_HORIZONTAL}
+  box.addView(ImageView(this).apply{setImageResource(resources.getIdentifier("ic_launcher","mipmap",packageName))},LinearLayout.LayoutParams(dp(96),dp(96)))
+  box.addView(TextView(this).apply{text="Mithu";textSize=24f;gravity=android.view.Gravity.CENTER})
+  box.addView(TextView(this).apply{text="Version $version\nLightweight, fast, powerful browser.\n\nDeveloper: Foisal Islam\nWebsite: github.com/foisalislambd/mithu\nLicence: Apache-2.0\n\nCopyright © 2026 Foisal Islam";gravity=android.view.Gravity.CENTER})
+  AlertDialog.Builder(this).setTitle("About Mithu").setView(box)
+   .setPositiveButton("Website"){_,_->load("https://github.com/foisalislambd/mithu")}
+   .setNeutralButton("Licence"){_,_->load("https://www.apache.org/licenses/LICENSE-2.0")}
+   .setNegativeButton("Close",null).show()}
 }
