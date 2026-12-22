@@ -1,3 +1,7 @@
+## 0.3.7
+
+Android release now ships both APK flavors: Mithu (servo flavor, org.mithu.servo) and Mithu Lite (org.mithu.lite), alongside Linux, macOS, Windows, and unsigned iOS builds. Home page no longer shows the internal home URL in the address bar.
+
 ## 0.3.6
 
 Mobile browser shell: full Chrome-mobile-shaped UX — incognito tabs, persistent history/bookmarks/downloads, find bar with match count, desktop mode, text zoom, dark mode, share, settings, per-site permission prompts, file upload, SSL warning, default-browser intents, bottom navigation, responsive insets. The APK now carries the Mithu launcher icon (it was missing from the manifest, so Android showed the default icon) and a proper About page: logo, version, developer (Foisal Islam), website, and Apache-2.0 licence, from both the menu and Settings.
