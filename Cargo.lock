@@ -2353,18 +2353,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "glow"
-version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "263218b0ba2b0715c3370fb04674f5f8aa331594b521c94ff0a8e4a8472d1386"
-dependencies = [
- "js-sys",
- "slotmap",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
 name = "glslopt"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3871,7 +3859,7 @@ dependencies = [
 name = "mithu-composite"
 version = "0.3.5"
 dependencies = [
- "glow 0.18.0",
+ "glow",
 ]
 
 [[package]]
@@ -3895,6 +3883,7 @@ dependencies = [
 name = "mithu-mobile"
 version = "0.3.5"
 dependencies = [
+ "mithu-text",
  "mithu-ui",
 ]
 
@@ -3904,7 +3893,7 @@ version = "0.3.5"
 dependencies = [
  "dpi",
  "euclid",
- "glow 0.18.0",
+ "glow",
  "mithu-composite",
  "mithu-host",
  "mithu-text",
@@ -5855,9 +5844,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.48"
+version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8"
+checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "aws-lc-rs",
  "log",
@@ -6391,7 +6380,7 @@ version = "0.8.0"
 dependencies = [
  "crossbeam-channel",
  "euclid",
- "glow 0.17.0",
+ "glow",
  "kurbo",
  "log",
  "malloc_size_of_derive",
@@ -7143,7 +7132,7 @@ dependencies = [
  "dpi",
  "euclid",
  "gleam",
- "glow 0.17.0",
+ "glow",
  "image",
  "log",
  "malloc_size_of_derive",
@@ -7236,7 +7225,7 @@ dependencies = [
  "encoding_rs",
  "euclid",
  "flate2",
- "glow 0.17.0",
+ "glow",
  "hashlink",
  "headers",
  "html5ever",
@@ -8065,7 +8054,7 @@ dependencies = [
  "euclid",
  "fnv",
  "gl_generator",
- "glow 0.17.0",
+ "glow",
  "libc",
  "log",
  "objc2 0.6.5",
