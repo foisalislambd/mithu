@@ -58,6 +58,7 @@ android {
     }
     sourceSets.named("main") {
         assets.srcDir(generatedAssets)
+        res.srcDir(repoRoot.resolve("assets/android/res"))
     }
 }
 
