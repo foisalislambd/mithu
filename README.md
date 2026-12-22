@@ -26,6 +26,7 @@
 - [Project structure](#project-structure)
 - [Releases](#releases)
 - [Roadmap](#roadmap)
+- [Engine process](#engine-process)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -261,28 +262,74 @@ Pushing `main` publishes a GitHub Release only when that version is strictly gre
 
 [docs/ROADMAP.md](docs/ROADMAP.md) is the older note from the in-tree engine. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the Servo shell.
 
-### Engine progress
+## Engine process
 
-Each engine repo keeps its rules in `AGENTS.md` and its progress in `PROGRESS.md`, generated from `FEATURES.tsv` by `tools/progress.py`. One row per upstream source file. The % is (upstream lines of `done` files + half of `partial` files) / all upstream non-test lines. A file is `done` only when `tools/check.py` finds real Rust code and its tests ran and passed. Upstream test files are listed with status `test` and are not counted.
+Alongside this browser, the same project builds its own engines in Rust, one repository per engine. The goal is a similar system built from our own code: each engine matches the behaviour of the upstream it replaces, so sites and apps keep working the same way, while the code, the licence (Apache-2.0), and the decisions stay ours.
 
-| Engine | Ports | Progress |
+| Engine | Replaces / ports | Progress |
 |---|---|--:|
-| [Wainscot](https://github.com/foisalislambd/wainscot) | PDFium (PDF) | 75.5% |
-| [Lintel](https://github.com/foisalislambd/Lintel) | V8 (JavaScript, Wasm) | 18.8% |
-| [Reed](https://github.com/foisalislambd/reed) | Blink (HTML, CSS, layout) | 45.1% |
-| [Gable](https://github.com/foisalislambd/gable) | Skia, cc, viz (2D graphics, compositor) | 27.7% |
-| [Tercel](https://github.com/foisalislambd/tercel) | Chromium net (network) | 89.9% |
-| [Transom](https://github.com/foisalislambd/transom) | Chromium media, WebRTC | 54.6% |
-| [Eave](https://github.com/foisalislambd/eave) | Chromium storage | 92.1% |
-| [Purlin](https://github.com/foisalislambd/purlin) | Chromium content, sandbox | 81.4% |
-| [Mullion](https://github.com/foisalislambd/mullion) | Flutter (UI framework) | 76.1% |
-| [Frieze](https://github.com/foisalislambd/frieze) | HarfBuzz (text shaping) | 77.4% |
-| [Canon](https://github.com/foisalislambd/canon) | ICU (internationalisation) | 65.1% |
-| [Plinth](https://github.com/foisalislambd/plinth) | LevelDB (key-value store) | 96.5% |
-| [Lantern](https://github.com/foisalislambd/lantern) | media containers (the FFmpeg format layer, from public specs) | 100.0% |
-| [Bastion](https://github.com/foisalislambd/bastion) | BoringSSL (TLS, crypto) | 58.0% |
+| [reed](https://github.com/foisalislambd/reed) | Blink (HTML, CSS, layout, paint) | 75.6% |
+| [Lintel](https://github.com/foisalislambd/Lintel) | V8 (JavaScript, WebAssembly) | 57.4% |
+| [gable](https://github.com/foisalislambd/gable) | Skia, cc, viz (2D graphics, compositor) | 75.5% |
+| [dormer](https://github.com/foisalislambd/dormer) | ANGLE, Dawn, Tint (GPU) | 44.5% |
+| [tercel](https://github.com/foisalislambd/tercel) | Chromium net (network) | 100.0% |
+| [transom](https://github.com/foisalislambd/transom) | Chromium media, WebRTC | 99.7% |
+| [eave](https://github.com/foisalislambd/eave) | Chromium storage | 98.8% |
+| [purlin](https://github.com/foisalislambd/purlin) | Chromium content, sandbox | 92.8% |
+| [mullion](https://github.com/foisalislambd/mullion) | Flutter (UI framework) | 100.0% |
+| [frieze](https://github.com/foisalislambd/frieze) | HarfBuzz (text shaping) | 100.0% |
+| [canon](https://github.com/foisalislambd/canon) | ICU (internationalisation) | 99.6% |
+| [plinth](https://github.com/foisalislambd/plinth) | LevelDB (key-value store) | 100.0% |
+| [lantern](https://github.com/foisalislambd/lantern) | media containers (the FFmpeg format layer, from public specs) | 100.0% |
+| [bastion](https://github.com/foisalislambd/bastion) | BoringSSL (TLS, crypto) | 100.0% |
+| [wainscot](https://github.com/foisalislambd/wainscot) | PDFium (PDF) | 100.0% |
 
-Numbers as of 2026-12-10, after the v3 honesty pass. Lantern's 100% covers its own list of 63 spec-defined units, not all of FFmpeg.
+Progress as of 2026-12-22, from each repository's `PROGRESS.md` on `main`. A headline can round to 100.0% while partial rows remain; an engine is only called complete when every row is `done`. Lantern's 100% covers its own list of 63 spec-defined units, not all of FFmpeg. Transom, canon, eave, and purlin are code-complete for their scope and work there has stopped; their remaining gap is platform or hardware verification that cannot run on our machines, and their headlines stay honest below 100%.
+
+### How the porting works
+
+- **File by file, not line by line.** Each upstream source file is one row in the engine's `FEATURES.tsv`. We read what that file does — its behaviour, constants, and error cases — and write our own Rust implementation that does the same job. It is not a translation of the upstream code.
+- **Licence-clean.** Only Apache-2.0-compatible sources are read. Rows whose upstream is LGPL/GPL/AGPL/MPL are not opened; those parts are written from public specifications and observed behaviour instead.
+- **Bangla support stays, documentation is English.** Bengali text shaping, fonts, locales, and test fixtures are part of the work; project documentation is written in English only.
+
+### Partial and done
+
+Every row is `todo`, `partial`, or `done`, and the headline is computed from those rows, never written by hand:
+
+- `partial` needs real Rust code of at least 10% of the upstream file's lines, plus real passing tests for that row. Its credit is capped at half: `min(0.5, rust_lines / upstream_lines)` of the row.
+- `done` needs at least 15% of the upstream lines, passing tests, and no stub, re-export, or "simplified / not ported" admission in the code. A `done` row earns full credit.
+- When one Rust file covers several rows, its lines are split evenly across those rows, so the same code is never counted twice.
+
+This cap is deliberate, and it has a visible effect: adding more `partial` code stops raising the headline once the cap is reached. The only way up from there is converting large `partial` rows to `done` — finishing them properly and wiring them into the live pipeline. That conversion is the current focus for reed, gable, Lintel, and dormer.
+
+### Live wiring (v3.1) and the gate
+
+Since the v3.1 rules, code only counts when it is live:
+
+- A new module must be called from non-test production code. A file that only a bare `mod` declaration mentions earns no credit, and references from other unwired files do not count.
+- `#![allow(dead_code)]` is rejected in added or modified production files.
+- Work extends the existing port files instead of adding parallel side files, and duplicated topics are merged into one wired implementation.
+- Tests are never weakened, deleted, renamed, or `#[ignore]`d to pass, and golden files are never edited to match wrong output.
+
+Every change goes through the same gate before it lands:
+
+1. Rebase on fresh `main` and read the repository's `AGENTS.md` first; where it is stricter, it wins.
+2. Run the full suite: `python3 tools/check.py --pr origin/main`.
+3. Paste the exact result line into the pull request, for example `GATE-OK tests: 45172 passed, 0 failed | headline 57.4%`. Counts are never hand-written.
+4. Squash-merge only after that line passes on the rebased branch, then delete the branch.
+
+### Conformance, measured honestly
+
+Headline percentages measure ported scope, not correctness, so the browser engines are also measured against the public suites:
+
+- **Lintel, Test262: 85.37%** (89,272 of 104,565 tests, full run on 2026-12-22; strict 86.18%, sloppy 84.60%, intl402 36.45%).
+- **reed, WPT reftest: 38.1%** (11,062 of 29,035, full run on 2026-12-22), crashtest 100%. This uses reed's own reftest method (fixed 800x600 raster, no fuzzy matching, viewport, animation, or JavaScript), so it is not directly comparable to a browser's pixel-compare score.
+
+Both numbers were almost flat across many recent waves even as test counts grew, because `partial` models were growing faster than live behaviour. That is exactly what the `done`-conversion focus above is meant to fix, and the suites are re-run when a large gain is expected rather than on a routine schedule. Estimates are labelled as estimates; only full runs are reported as results.
+
+### GPU: wgpu today, dormer tomorrow
+
+gable currently renders through [wgpu](https://github.com/gfx-rs/wgpu) behind our own `GpuBackend` trait, with no wgpu types in the interface. That is temporary: dormer, our own ANGLE/Dawn/Tint port, is being built to take that place behind the same trait, so the code above it does not change when our engine replaces the borrowed one.
 
 ## Contributing
 
