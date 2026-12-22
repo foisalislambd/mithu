@@ -62,7 +62,11 @@ jobs:
           - os: ubuntu-latest
             artifact: mithu-linux-x64
             binary: target/release/mithu
-          - os: macos-latest
+          # Pin the arm64 image instead of macos-latest: the latest pool
+          # cancelled both macOS jobs of the v0.3.6 release run after
+          # 15 minutes with no machine assigned (capacity), which skipped
+          # publish. macos-15 is the same arm64 architecture on its own pool.
+          - os: macos-15
             artifact: mithu-macos
             binary: target/release/mithu
           - os: windows-latest
@@ -126,7 +130,8 @@ jobs:
           - os: ubuntu-latest
             artifact: mithu-lite-linux-x64
             binary: target/release/mithu-lite
-          - os: macos-latest
+          # Same macos-15 pin as the full build above (capacity cancels).
+          - os: macos-15
             artifact: mithu-lite-macos
             binary: target/release/mithu-lite
           - os: windows-latest
