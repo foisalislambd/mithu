@@ -2,6 +2,10 @@
 
 Mithu follows the first line of `VERSION.md`. Dates are the day the release is tagged.
 
+## 0.3.5
+
+Android: the toolbar no longer sits under the status bar. With targetSdk 35, Android 15 draws the app edge-to-edge, so the address bar overlapped the clock and status icons; the root view now pads itself by the status-bar, navigation-bar, and display-cutout insets.
+
 ## 0.3.2
 
 The bookmarks bar hides when there are no bookmarks: the section takes no space, and it appears as soon as the first bookmark is added and disappears when the last one is removed, in both editions. The frame logic is shared between the main and Lite editions (one `crates/ui` chrome and frame), dependabot updates are merged (rustls, sysinfo, wry, glow), and the build breaks that came with them are fixed.
