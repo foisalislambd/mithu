@@ -1,3 +1,7 @@
+## 0.3.6
+
+Mobile browser shell: full Chrome-mobile-shaped UX — incognito tabs, persistent history/bookmarks/downloads, find bar with match count, desktop mode, text zoom, dark mode, share, settings, per-site permission prompts, file upload, SSL warning, default-browser intents, bottom navigation, responsive insets.
+
 # Changelog
 
 Mithu follows the first line of `VERSION.md`. Dates are the day the release is tagged.

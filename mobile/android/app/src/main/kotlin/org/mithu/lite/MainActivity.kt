@@ -1,332 +1,218 @@
 package org.mithu.lite
-
 import android.annotation.SuppressLint
-import android.app.AlertDialog
-import android.app.DownloadManager
-import android.content.Context
-import android.content.Intent
-import android.graphics.Color
+import android.app.*
+import android.content.*
+import android.content.pm.PackageManager
+import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
-import android.os.Bundle
-import android.os.Environment
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.view.WindowInsets
+import android.os.*
+import android.provider.MediaStore
+import android.view.*
 import android.view.inputmethod.EditorInfo
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import android.widget.EditText
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.PopupMenu
-import android.widget.ProgressBar
-import android.widget.TextView
+import android.webkit.*
+import android.widget.*
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.webkit.WebViewAssetLoader
-
+import androidx.core.content.ContextCompat
+import androidx.webkit.*
+import org.json.*
+import java.io.File
 /**
- * Mithu Lite on Android: a system web view under a phone toolbar in the
- * shape of the shared mobile frame (`mithu_ui::mobile`, painted by the
- * Rust hosts): a 56dp top bar with the omnibox pill, a tab-count
- * button, and an overflow menu, over a 48dp touch-target grid. The
- * Servo flavor of this same project keeps this shell until a Servo
- * Android embedding is linked; only the application id and name
- * differ.
- *
- * Internal pages are the shared generated documents, served from the
- * asset bundle that `mithu-mobile` writes at build time (newtab,
- * history, downloads, bookmarks, settings). This file is compiled by
- * the Android Gradle build in CI; it is not compiled in the Rust tree.
+ * Mithu mobile browser shell. Own implementation, Chrome-mobile-shaped
+ * UX: omnibox, tabs (incl. incognito), menu, history, bookmarks,
+ * downloads, find, desktop mode, zoom, dark mode, share, settings and
+ * site permissions. Responsive: toolbar/bottom bar adapt to width and
+ * orientation; system-bar insets respected (edge-to-edge safe).
  */
 class MainActivity : AppCompatActivity() {
-
-    private class Tab(val web: WebView, var title: String)
-
-    private lateinit var address: EditText
-    private lateinit var tabsButton: TextView
-    private lateinit var progress: ProgressBar
-    private lateinit var pages: FrameLayout
-    private lateinit var assets: WebViewAssetLoader
-
-    private val tabs = mutableListOf<Tab>()
-    private var current = -1
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
-
-    @SuppressLint("SetJavaScriptEnabled")
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        assets = WebViewAssetLoader.Builder()
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
-            .build()
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.WHITE)
-        }
-        // targetSdk 35 draws edge-to-edge on Android 15+: without the
-        // system-bar insets the toolbar sits under the status bar and
-        // the address text overlaps the clock and status icons. Pad
-        // the root by the status/navigation bars (and any display
-        // cutout) so the toolbar starts below them.
-        root.setOnApplyWindowInsetsListener { view, insets ->
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
-                val bars = insets.getInsets(
-                    WindowInsets.Type.statusBars() or
-                        WindowInsets.Type.navigationBars() or
-                        WindowInsets.Type.displayCutout()
-                )
-                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            } else {
-                @Suppress("DEPRECATION")
-                view.setPadding(
-                    insets.systemWindowInsetLeft,
-                    insets.systemWindowInsetTop,
-                    insets.systemWindowInsetRight,
-                    insets.systemWindowInsetBottom
-                )
-            }
-            insets
-        }
-        root.addView(buildToolbar(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
-        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            visibility = View.GONE
-        }
-        root.addView(progress, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3)))
-        pages = FrameLayout(this)
-        root.addView(pages, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        setContentView(root)
-
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                val web = tabs.getOrNull(current)?.web
-                if (web != null && web.canGoBack()) web.goBack() else finish()
-            }
-        })
-
-        openTab(assetUrl("newtab.html"))
-    }
-
-    private fun buildToolbar(): View {
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), 0, 0, 0)
-            setBackgroundColor(Color.WHITE)
-        }
-        address = EditText(this).apply {
-            hint = "Search or type a web address"
-            textSize = 16f
-            isSingleLine = true
-            imeOptions = EditorInfo.IME_ACTION_GO
-            background = GradientDrawable().apply {
-                cornerRadius = dp(24).toFloat()
-                setColor(Color.rgb(237, 242, 250))
-            }
-            setPadding(dp(16), 0, dp(16), 0)
-            setOnEditorActionListener { _, action, _ ->
-                if (action == EditorInfo.IME_ACTION_GO) {
-                    load(parseLocation(text.toString()))
-                    true
-                } else {
-                    false
-                }
-            }
-        }
-        bar.addView(address, LinearLayout.LayoutParams(0, dp(48), 1f))
-        tabsButton = toolbarButton("") { showTabs() }
-        bar.addView(tabsButton, LinearLayout.LayoutParams(dp(48), dp(48)))
-        bar.addView(toolbarButton("⋮") { view -> showMenu(view) }, LinearLayout.LayoutParams(dp(48), dp(48)))
-        return bar
-    }
-
-    private fun toolbarButton(label: String, onClick: (View) -> Unit): TextView {
-        return TextView(this).apply {
-            text = label
-            textSize = 18f
-            gravity = Gravity.CENTER
-            setTextColor(Color.rgb(71, 71, 71))
-            setOnClickListener(onClick)
-        }
-    }
-
-    /** Bare hosts become HTTPS; anything else is a DuckDuckGo search,
-     *  the same rule as `mithu_ui::parse_location`. */
-    private fun parseLocation(input: String): String {
-        val text = input.trim()
-        if (text.isEmpty()) return assetUrl("newtab.html")
-        if (text.contains("://") || text.startsWith("about:") || text.startsWith("data:")) return text
-        if (!text.contains(' ') && text.contains('.')) return "https://$text"
-        return "https://duckduckgo.com/?q=" + Uri.encode(text)
-    }
-
-    private fun assetUrl(name: String): String = "https://appassets.androidplatform.net/assets/$name"
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun newWebView(): WebView {
-        val web = WebView(this)
-        web.settings.javaScriptEnabled = true
-        web.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) =
-                assets.shouldInterceptRequest(request.url)
-
-            override fun onPageFinished(view: WebView, url: String) {
-                if (tabs.getOrNull(current)?.web === view) {
-                    address.setText(displayUrl(url))
-                    view.title?.takeIf { it.isNotBlank() }?.let { tabs[current].title = it }
-                    refreshTabCount()
-                }
-            }
-        }
-        web.webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView, newProgress: Int) {
-                if (tabs.getOrNull(current)?.web === view) {
-                    progress.progress = newProgress
-                    progress.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
-                }
-            }
-        }
-        web.setDownloadListener { url, _, contentDisposition, _, _ ->
-            download(url, contentDisposition)
-        }
-        return web
-    }
-
-    private fun displayUrl(url: String): String {
-        return url.removePrefix("https://").removePrefix("http://").removeSuffix("/")
-    }
-
-    private fun openTab(url: String) {
-        val web = newWebView()
-        tabs.add(Tab(web, "New Tab"))
-        pages.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        selectTab(tabs.lastIndex)
-        web.loadUrl(url)
-    }
-
-    private fun selectTab(index: Int) {
-        if (index !in tabs.indices) return
-        current = index
-        tabs.forEachIndexed { i, tab -> tab.web.visibility = if (i == index) View.VISIBLE else View.GONE }
-        address.setText(displayUrl(tabs[index].web.url ?: ""))
-        refreshTabCount()
-    }
-
-    private fun closeTab(index: Int) {
-        if (index !in tabs.indices) return
-        val removed = tabs.removeAt(index)
-        pages.removeView(removed.web)
-        removed.web.destroy()
-        if (tabs.isEmpty()) {
-            openTab(assetUrl("newtab.html"))
-        } else {
-            selectTab(minOf(index, tabs.lastIndex))
-        }
-    }
-
-    private fun refreshTabCount() {
-        // The reference draws the count in a rounded square; the text
-        // button carries the same information natively.
-        tabsButton.text = tabs.size.toString()
-    }
-
-    private fun showTabs() {
-        val labels = tabs.mapIndexed { i, tab ->
-            val title = tab.title.ifBlank { tab.web.url ?: "New Tab" }
-            if (i == current) "● $title" else title
-        }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Tabs")
-            .setItems(labels) { _, which -> selectTab(which) }
-            .setPositiveButton("New tab") { _, _ -> openTab(assetUrl("newtab.html")) }
-            .setNeutralButton("Close tab") { _, _ -> closeTab(current) }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun showMenu(anchor: View) {
-        val menu = PopupMenu(this, anchor)
-        // The Lite overflow sheet, mirroring mithu_ui::mobile::menu_items(true).
-        menu.menu.add(0, ID_NEW_TAB, 0, "New tab")
-        menu.menu.add(0, ID_HISTORY, 1, "History")
-        menu.menu.add(0, ID_DOWNLOADS, 2, "Downloads")
-        menu.menu.add(0, ID_BOOKMARKS, 3, "Bookmarks")
-        menu.menu.add(0, ID_SHARE, 4, "Share")
-        menu.menu.add(0, ID_FIND, 5, "Find in page")
-        menu.menu.add(0, ID_SETTINGS, 6, "Settings")
-        menu.menu.add(0, ID_HELP, 7, "Help & feedback")
-        menu.setOnMenuItemClickListener { item ->
-            when (item.itemId) {
-                ID_NEW_TAB -> openTab(assetUrl("newtab.html"))
-                ID_HISTORY -> load(assetUrl("history.html"))
-                ID_DOWNLOADS -> load(assetUrl("downloads.html"))
-                ID_BOOKMARKS -> load(assetUrl("bookmarks.html"))
-                ID_SHARE -> share()
-                ID_FIND -> findInPage()
-                ID_SETTINGS -> load(assetUrl("settings.html"))
-                ID_HELP -> load(assetUrl("settings.html"))
-            }
-            true
-        }
-        menu.show()
-    }
-
-    private fun load(url: String) {
-        tabs.getOrNull(current)?.web?.loadUrl(url)
-    }
-
-    private fun share() {
-        val url = tabs.getOrNull(current)?.web?.url ?: return
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, url)
-        }
-        startActivity(Intent.createChooser(intent, "Share"))
-    }
-
-    private fun findInPage() {
-        val input = EditText(this).apply { hint = "Find in page" }
-        AlertDialog.Builder(this)
-            .setView(input)
-            .setPositiveButton("Find") { _, _ ->
-                tabs.getOrNull(current)?.web?.findAllAsync(input.text.toString())
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun download(url: String, contentDisposition: String?) {
-        val name = contentDisposition
-            ?.substringAfter("filename=", "")
-            ?.trim('"')
-            ?.takeIf { it.isNotBlank() }
-            ?: Uri.parse(url).lastPathSegment
-            ?: "download"
-        val request = DownloadManager.Request(Uri.parse(url))
-            .setTitle(name)
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
-        (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
-        // The downloads page in the bundle lists what the shell has
-        // fetched once on-device state wiring lands; the system
-        // Downloads UI shows progress in the meantime.
-        load(assetUrl("downloads.html"))
-    }
-
-    private companion object {
-        const val ID_NEW_TAB = 1
-        const val ID_HISTORY = 2
-        const val ID_DOWNLOADS = 3
-        const val ID_BOOKMARKS = 4
-        const val ID_SHARE = 5
-        const val ID_FIND = 6
-        const val ID_SETTINGS = 7
-        const val ID_HELP = 8
-    }
+ private class Tab(val web:WebView,var title:String,val incognito:Boolean,var desktop:Boolean=false)
+ private lateinit var address:EditText; private lateinit var tabsBtn:TextView
+ private lateinit var progress:ProgressBar; private lateinit var pages:FrameLayout
+ private lateinit var assets:WebViewAssetLoader; private lateinit var root:LinearLayout
+ private lateinit var findBar:LinearLayout; private lateinit var findInput:EditText; private lateinit var findCount:TextView
+ private val tabs=mutableListOf<Tab>(); private var current=-1
+ private val prefs by lazy{getSharedPreferences("mithu",MODE_PRIVATE)}
+ private var dark=false; private var zoom=100; private var desktopDefault=false
+ private var fileCallback:ValueCallback<Array<Uri>>?=null
+ private val filePicker=registerForActivityResult(ActivityResultContracts.StartActivityForResult()){r->
+   val uris=if(r.resultCode==RESULT_OK){val d=r.data; when{ d?.clipData!=null->Array(d.clipData!!.itemCount){d.clipData!!.getItemAt(it).uri}; d?.data!=null->arrayOf(d.data!!); else->null}}else null
+   fileCallback?.onReceiveValue(uris); fileCallback=null }
+ private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
+ private fun bg()=if(dark)Color.rgb(32,33,36)else Color.WHITE
+ private fun fg()=if(dark)Color.rgb(232,234,237)else Color.rgb(32,33,36)
+ private fun pill()=if(dark)Color.rgb(53,54,58)else Color.rgb(237,242,250)
+ @SuppressLint("SetJavaScriptEnabled")
+ override fun onCreate(s:Bundle?){super.onCreate(s)
+  dark=prefs.getBoolean("dark",false); zoom=prefs.getInt("zoom",100); desktopDefault=prefs.getBoolean("desktop",false)
+  assets=WebViewAssetLoader.Builder().addPathHandler("/assets/",WebViewAssetLoader.AssetsPathHandler(this)).build()
+  root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(bg())}
+  root.setOnApplyWindowInsetsListener{v,i->
+   if(Build.VERSION.SDK_INT>=30){val b=i.getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars() or WindowInsets.Type.displayCutout());v.setPadding(b.left,b.top,b.right,b.bottom)}
+   else @Suppress("DEPRECATION") v.setPadding(i.systemWindowInsetLeft,i.systemWindowInsetTop,i.systemWindowInsetRight,i.systemWindowInsetBottom); i}
+  root.addView(toolbar(),LinearLayout.LayoutParams(-1,dp(56)))
+  progress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100;visibility=View.GONE}
+  root.addView(progress,LinearLayout.LayoutParams(-1,dp(3)))
+  findBar=buildFindBar(); root.addView(findBar,LinearLayout.LayoutParams(-1,dp(52)))
+  pages=FrameLayout(this); root.addView(pages,LinearLayout.LayoutParams(-1,0,1f))
+  root.addView(bottomBar(),LinearLayout.LayoutParams(-1,dp(52)))
+  setContentView(root)
+  onBackPressedDispatcher.addCallback(this,object:OnBackPressedCallback(true){override fun handleOnBackPressed(){
+   if(findBar.visibility==View.VISIBLE){hideFind();return}
+   val w=tabs.getOrNull(current)?.web; if(w!=null&&w.canGoBack())w.goBack() else finish()}})
+  val incoming=intent?.dataString
+  openTab(incoming?:assetUrl("newtab.html"),false)
+ }
+ override fun onNewIntent(i:Intent){super.onNewIntent(i); i.dataString?.let{openTab(it,false)}}
+ private fun btn(label:String,click:(View)->Unit)=TextView(this).apply{text=label;textSize=18f;gravity=Gravity.CENTER;setTextColor(fg());contentDescription=label;setOnClickListener(click)}
+ private fun toolbar():View{val bar=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setPadding(dp(8),0,0,0);setBackgroundColor(bg())}
+  bar.addView(btn("⌂"){load(assetUrl("newtab.html"))},LinearLayout.LayoutParams(dp(44),dp(48)))
+  address=EditText(this).apply{hint="Search or type a web address";textSize=16f;isSingleLine=true;setTextColor(fg());setHintTextColor(if(dark)Color.GRAY else Color.DKGRAY)
+   imeOptions=EditorInfo.IME_ACTION_GO;inputType=android.text.InputType.TYPE_TEXT_VARIATION_URI
+   background=GradientDrawable().apply{cornerRadius=dp(24).toFloat();setColor(pill())};setPadding(dp(16),0,dp(16),0)
+   setOnEditorActionListener{_,a,_ -> if(a==EditorInfo.IME_ACTION_GO){load(parse(text.toString()));true}else false}
+   setOnFocusChangeListener{_,f->if(f)selectAll()}}
+  bar.addView(address,LinearLayout.LayoutParams(0,dp(48),1f))
+  tabsBtn=btn(""){showTabs()}; bar.addView(tabsBtn,LinearLayout.LayoutParams(dp(48),dp(48)))
+  bar.addView(btn("⋮"){showMenu(it)},LinearLayout.LayoutParams(dp(48),dp(48))); return bar}
+ private fun bottomBar():View{val bar=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER;setBackgroundColor(bg())}
+  listOf("‹" to {tabs.getOrNull(current)?.web?.goBack()},"›" to {tabs.getOrNull(current)?.web?.goForward()},
+   "⟳" to {tabs.getOrNull(current)?.web?.reload()},"＋" to {openTab(assetUrl("newtab.html"),false)},
+   "▦" to {showTabs()}).forEach{(l,a)->bar.addView(btn(l){a()},LinearLayout.LayoutParams(0,dp(52),1f))}; return bar}
+ private fun buildFindBar():LinearLayout{val bar=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setBackgroundColor(bg());visibility=View.GONE}
+  findInput=EditText(this).apply{hint="Find in page";isSingleLine=true;setTextColor(fg());imeOptions=EditorInfo.IME_ACTION_SEARCH
+   setOnEditorActionListener{_,_,_->doFind();true}
+   addTextChangedListener(object:android.text.TextWatcher{override fun afterTextChanged(s:android.text.Editable?){doFind()}
+    override fun beforeTextChanged(s:CharSequence?,a:Int,b:Int,c:Int){};override fun onTextChanged(s:CharSequence?,a:Int,b:Int,c:Int){}})}
+  bar.addView(findInput,LinearLayout.LayoutParams(0,dp(48),1f))
+  findCount=TextView(this).apply{setTextColor(fg())}; bar.addView(findCount,LinearLayout.LayoutParams(dp(64),dp(48)))
+  bar.addView(btn("↑"){tabs.getOrNull(current)?.web?.findNext(false)},LinearLayout.LayoutParams(dp(44),dp(48)))
+  bar.addView(btn("↓"){tabs.getOrNull(current)?.web?.findNext(true)},LinearLayout.LayoutParams(dp(44),dp(48)))
+  bar.addView(btn("✕"){hideFind()},LinearLayout.LayoutParams(dp(44),dp(48))); return bar}
+ private fun doFind(){tabs.getOrNull(current)?.web?.findAllAsync(findInput.text.toString())}
+ private fun hideFind(){findBar.visibility=View.GONE;tabs.getOrNull(current)?.web?.clearMatches()}
+ private fun parse(input:String):String{val t=input.trim(); if(t.isEmpty())return assetUrl("newtab.html")
+  if(t.contains("://")||t.startsWith("about:")||t.startsWith("data:"))return t
+  if(!t.contains(' ')&&t.contains('.'))return "https://$t"
+  return "https://duckduckgo.com/?q="+Uri.encode(t)}
+ private fun assetUrl(n:String)="https://appassets.androidplatform.net/assets/$n"
+ private fun display(u:String)=u.removePrefix("https://").removePrefix("http://").removeSuffix("/")
+ private fun list(key:String):JSONArray=try{JSONArray(prefs.getString(key,"[]"))}catch(e:Exception){JSONArray()}
+ private fun saveList(key:String,a:JSONArray){prefs.edit().putString(key,a.toString()).apply()}
+ private fun addEntry(key:String,title:String,url:String){if(url.contains("appassets"))return;val a=list(key)
+  for(i in a.length()-1 downTo 0)if(a.optJSONObject(i)?.optString("url")==url)a.remove(i)
+  a.put(JSONObject().put("title",title).put("url",url).put("time",System.currentTimeMillis()))
+  while(a.length()>500)a.remove(0); saveList(key,a)}
+ @SuppressLint("SetJavaScriptEnabled")
+ private fun newWebView(incognito:Boolean):WebView{val web=WebView(this)
+  web.settings.apply{javaScriptEnabled=true;domStorageEnabled=true;databaseEnabled=true;builtInZoomControls=true;displayZoomControls=false
+   loadWithOverviewMode=true;useWideViewPort=true;textZoom=zoom;mediaPlaybackRequiresUserGesture=true
+   javaScriptCanOpenWindowsAutomatically=true;setSupportMultipleWindows(true)}
+  if(incognito){web.settings.cacheMode=WebSettings.LOAD_NO_CACHE}
+  if(WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING))
+   WebSettingsCompat.setAlgorithmicDarkeningAllowed(web.settings,dark)
+  web.webViewClient=object:WebViewClient(){
+   override fun shouldInterceptRequest(v:WebView,r:WebResourceRequest)=assets.shouldInterceptRequest(r.url)
+   override fun shouldOverrideUrlLoading(v:WebView,r:WebResourceRequest):Boolean{val u=r.url.toString()
+    if(u.startsWith("http")||u.contains("appassets"))return false
+    return try{startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(u)));true}catch(e:Exception){true}}
+   override fun onPageFinished(v:WebView,url:String){val t=tabs.getOrNull(current)?:return; if(t.web!==v)return
+    address.setText(display(url)); v.title?.takeIf{it.isNotBlank()}?.let{t.title=it;if(!t.incognito)addEntry("history",it,url)}; refresh()}
+   override fun onReceivedSslError(v:WebView,h:SslErrorHandler,e:android.net.http.SslError){
+    AlertDialog.Builder(this@MainActivity).setTitle("Certificate problem").setMessage("This site's certificate is not trusted. Continue anyway?")
+     .setPositiveButton("Continue"){_,_->h.proceed()}.setNegativeButton("Go back"){_,_->h.cancel()}.show()}}
+  web.webChromeClient=object:WebChromeClient(){
+   override fun onProgressChanged(v:WebView,p:Int){if(tabs.getOrNull(current)?.web===v){progress.progress=p;progress.visibility=if(p in 1..99)View.VISIBLE else View.GONE}}
+   override fun onReceivedTitle(v:WebView,t:String?){tabs.firstOrNull{it.web===v}?.title=t?:""}
+   override fun onCreateWindow(v:WebView,isDialog:Boolean,isUserGesture:Boolean,resultMsg:Message):Boolean{
+    val t=tabs.getOrNull(current); openTab("about:blank",t?.incognito?:false)
+    val transport=resultMsg.obj as WebView.WebViewTransport; transport.webView=tabs.last().web; resultMsg.sendToTarget(); return true}
+   override fun onShowFileChooser(v:WebView,cb:ValueCallback<Array<Uri>>,params:FileChooserParams):Boolean{
+    fileCallback?.onReceiveValue(null); fileCallback=cb
+    return try{filePicker.launch(params.createIntent());true}catch(e:Exception){fileCallback=null;false}}
+   override fun onPermissionRequest(req:PermissionRequest){runOnUiThread{
+    AlertDialog.Builder(this@MainActivity).setTitle("Site permission").setMessage("${req.origin} wants: ${req.resources.joinToString()}")
+     .setPositiveButton("Allow"){_,_->req.grant(req.resources)}.setNegativeButton("Block"){_,_->req.deny()}.show()}}
+   override fun onGeolocationPermissionsShowPrompt(origin:String,cb:GeolocationPermissions.Callback){
+    AlertDialog.Builder(this@MainActivity).setTitle("Location").setMessage("$origin wants your location")
+     .setPositiveButton("Allow"){_,_->cb.invoke(origin,true,false)}.setNegativeButton("Block"){_,_->cb.invoke(origin,false,false)}.show()}}
+  web.setDownloadListener{url,ua,cd,mime,_ -> download(url,ua,cd,mime)}
+  web.setFindListener{active,total,_ -> findCount.text=if(total==0)"0/0" else "${active+1}/$total"}
+  return web}
+ private fun applyDesktop(t:Tab){t.web.settings.userAgentString=if(t.desktop)
+   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36" else null
+  t.web.settings.useWideViewPort=true; t.web.reload()}
+ private fun openTab(url:String,incognito:Boolean){val web=newWebView(incognito);val t=Tab(web,if(incognito)"Incognito Tab" else "New Tab",incognito,desktopDefault)
+  tabs.add(t); pages.addView(web,FrameLayout.LayoutParams(-1,-1)); selectTab(tabs.lastIndex)
+  if(t.desktop)applyDesktop(t); if(url!="about:blank")web.loadUrl(url)}
+ private fun selectTab(i:Int){if(i !in tabs.indices)return;current=i
+  tabs.forEachIndexed{j,t->t.web.visibility=if(j==i)View.VISIBLE else View.GONE}
+  address.setText(display(tabs[i].web.url?:"")); refresh()}
+ private fun closeTab(i:Int){if(i !in tabs.indices)return;val r=tabs.removeAt(i);pages.removeView(r.web);r.web.destroy()
+  if(tabs.isEmpty())openTab(assetUrl("newtab.html"),false) else selectTab(minOf(i,tabs.lastIndex))}
+ private fun refresh(){tabsBtn.text=tabs.size.toString()}
+ private fun load(u:String){tabs.getOrNull(current)?.web?.loadUrl(u)}
+ private fun showTabs(){val labels=tabs.mapIndexed{i,t->(if(i==current)"● " else "")+(if(t.incognito)"🕶 " else "")+t.title.ifBlank{t.web.url?:"New Tab"}}.toTypedArray()
+  AlertDialog.Builder(this).setTitle("Tabs").setItems(labels){_,w->selectTab(w)}
+   .setPositiveButton("New tab"){_,_->openTab(assetUrl("newtab.html"),false)}
+   .setNeutralButton("New incognito"){_,_->openTab(assetUrl("newtab.html"),true)}
+   .setNegativeButton("Close current"){_,_->closeTab(current)}.show()}
+ private fun showList(key:String,title:String){val a=list(key);val items=(a.length()-1 downTo 0).map{a.optJSONObject(it)}
+  if(items.isEmpty()){toast("No $title yet");return}
+  AlertDialog.Builder(this).setTitle(title).setItems(items.map{it?.optString("title")+"\n"+it?.optString("url")}.toTypedArray()){_,w->
+   items[w]?.optString("url")?.let{load(it)}}
+   .setNeutralButton("Clear all"){_,_->saveList(key,JSONArray());toast("$title cleared")}
+   .setNegativeButton("Close",null).show()}
+ private fun toast(m:String)=Toast.makeText(this,m,Toast.LENGTH_SHORT).show()
+ private fun showMenu(anchor:View){val m=PopupMenu(this,anchor);val t=tabs.getOrNull(current)
+  val items=listOf("New tab","New incognito tab","History","Downloads","Bookmarks","☆ Add bookmark","Share","Find in page",
+   "Desktop site: ${if(t?.desktop==true)"On" else "Off"}","Zoom: $zoom%","Dark mode: ${if(dark)"On" else "Off"}",
+   "Site permissions","Clear browsing data","Settings","Help & feedback")
+  items.forEachIndexed{i,s->m.menu.add(0,i,i,s)}
+  m.setOnMenuItemClickListener{when(it.itemId){
+   0->openTab(assetUrl("newtab.html"),false);1->openTab(assetUrl("newtab.html"),true)
+   2->showList("history","History");3->showDownloads();4->showList("bookmarks","Bookmarks")
+   5->{t?.web?.url?.let{u->addEntry("bookmarks",t.title,u);toast("Bookmarked")}}
+   6->share();7->{findBar.visibility=View.VISIBLE;findInput.requestFocus()}
+   8->{t?.let{x->x.desktop=!x.desktop;applyDesktop(x)}}
+   9->showZoom();10->{dark=!dark;prefs.edit().putBoolean("dark",dark).apply();recreate()}
+   11->showPermissions();12->clearData();13->showSettings();14->load(assetUrl("settings.html"))};true};m.show()}
+ private fun share(){val u=tabs.getOrNull(current)?.web?.url?:return
+  startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply{type="text/plain";putExtra(Intent.EXTRA_TEXT,u)
+   putExtra(Intent.EXTRA_SUBJECT,tabs[current].title)},"Share"))}
+ private fun showZoom(){val opts=arrayOf(50,75,90,100,110,125,150,200)
+  AlertDialog.Builder(this).setTitle("Text zoom").setItems(opts.map{"$it%"}.toTypedArray()){_,w->
+   zoom=opts[w];prefs.edit().putInt("zoom",zoom).apply();tabs.forEach{it.web.settings.textZoom=zoom}}.show()}
+ private fun showPermissions(){val origin=tabs.getOrNull(current)?.web?.url?:""
+  AlertDialog.Builder(this).setTitle("Site permissions").setMessage("Site: $origin\n\nCamera, microphone and location are asked per site when requested. Downloads go to the Downloads folder.")
+   .setPositiveButton("App settings"){_,_->startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:$packageName")))}
+   .setNegativeButton("Close",null).show()}
+ private fun clearData(){AlertDialog.Builder(this).setTitle("Clear browsing data")
+  .setMessage("History, cookies, cache and site data will be cleared.")
+  .setPositiveButton("Clear"){_,_->saveList("history",JSONArray());CookieManager.getInstance().removeAllCookies(null)
+   WebStorage.getInstance().deleteAllData();tabs.forEach{it.web.clearCache(true);it.web.clearHistory()};toast("Cleared")}
+  .setNegativeButton("Cancel",null).show()}
+ private fun showSettings(){val labels=arrayOf("Dark mode: ${if(dark)"On" else "Off"}","Desktop site by default: ${if(desktopDefault)"On" else "Off"}",
+   "Text zoom: $zoom%","Search engine: DuckDuckGo","Clear browsing data","About Mithu")
+  AlertDialog.Builder(this).setTitle("Settings").setItems(labels){_,w->when(w){
+   0->{dark=!dark;prefs.edit().putBoolean("dark",dark).apply();recreate()}
+   1->{desktopDefault=!desktopDefault;prefs.edit().putBoolean("desktop",desktopDefault).apply();toast("Saved")}
+   2->showZoom();3->toast("DuckDuckGo");4->clearData()
+   5->AlertDialog.Builder(this).setTitle("About").setMessage("Mithu — lightweight, fast, powerful browser.\nApache-2.0.").setPositiveButton("OK",null).show()}}.show()}
+ private fun showDownloads(){val a=list("downloads");val items=(a.length()-1 downTo 0).map{a.optJSONObject(it)}
+  if(items.isEmpty()){toast("No downloads yet");return}
+  AlertDialog.Builder(this).setTitle("Downloads").setItems(items.map{it?.optString("title")}.toTypedArray()){_,_->
+   try{startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))}catch(e:Exception){toast("Open Files > Downloads")}}
+   .setNegativeButton("Close",null).show()}
+ private fun download(url:String,ua:String?,cd:String?,mime:String?){
+  val name=URLUtil.guessFileName(url,cd,mime)
+  try{val req=DownloadManager.Request(Uri.parse(url)).setTitle(name).setMimeType(mime)
+    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+    .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,name)
+   ua?.let{req.addRequestHeader("User-Agent",it)}
+   CookieManager.getInstance().getCookie(url)?.let{req.addRequestHeader("Cookie",it)}
+   (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
+   addEntry("downloads",name,url); toast("Downloading $name")
+  }catch(e:Exception){toast("Download failed")}}
 }
