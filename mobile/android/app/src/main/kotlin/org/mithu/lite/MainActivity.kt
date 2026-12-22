@@ -97,7 +97,11 @@ class MainActivity : AppCompatActivity() {
   if(!t.contains(' ')&&t.contains('.'))return "https://$t"
   return "https://duckduckgo.com/?q="+Uri.encode(t)}
  private fun assetUrl(n:String)="https://appassets.androidplatform.net/assets/$n"
- private fun display(u:String)=u.removePrefix("https://").removePrefix("http://").removeSuffix("/")
+ // Internal pages (home/new tab, settings, ...) have no web address:
+ // leave the omnibox empty so its hint shows, like Chrome's new tab.
+ private fun display(u:String):String{
+  if(u.isBlank()||u=="about:blank"||u.startsWith(assetUrl("")))return ""
+  return u.removePrefix("https://").removePrefix("http://").removeSuffix("/")}
  private fun list(key:String):JSONArray=try{JSONArray(prefs.getString(key,"[]"))}catch(e:Exception){JSONArray()}
  private fun saveList(key:String,a:JSONArray){prefs.edit().putString(key,a.toString()).apply()}
  private fun addEntry(key:String,title:String,url:String){if(url.contains("appassets"))return;val a=list(key)
@@ -117,6 +121,8 @@ class MainActivity : AppCompatActivity() {
    override fun shouldOverrideUrlLoading(v:WebView,r:WebResourceRequest):Boolean{val u=r.url.toString()
     if(u.startsWith("http")||u.contains("appassets"))return false
     return try{startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(u)));true}catch(e:Exception){true}}
+   override fun onPageStarted(v:WebView,url:String,f:Bitmap?){val t=tabs.getOrNull(current)?:return; if(t.web!==v)return
+    address.setText(display(url))}
    override fun onPageFinished(v:WebView,url:String){val t=tabs.getOrNull(current)?:return; if(t.web!==v)return
     address.setText(display(url)); v.title?.takeIf{it.isNotBlank()}?.let{t.title=it;if(!t.incognito)addEntry("history",it,url)}; refresh()}
    override fun onReceivedSslError(v:WebView,h:SslErrorHandler,e:android.net.http.SslError){
