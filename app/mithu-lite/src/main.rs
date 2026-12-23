@@ -1,7 +1,8 @@
 //! Mithu Lite window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //!
-//! The frame is [`mithu_ui`], the same painter the Servo build uses. Each tab
+//! The frame is the v0.5 browser chrome (`browser-ui`, painted by
+//! [`mithu_ui::v05`]), the same UI the Servo build uses. Each tab
 //! is a child [`wry::WebView`] on the OS engine (WebKitGTK on Linux, WebView2
 //! on Windows, WKWebView on macOS). This package does not link Servo.
 //!
@@ -681,6 +682,9 @@ struct App {
     memory: Memory,
     /// Chrome hit target under the pointer at the last paint.
     hover: Hit,
+    /// v0.5 chrome state (screens, menu, address editing).
+    ui: mithu_ui::browser_ui::Ui,
+    ui_frame: mithu_ui::browser_ui::Frame,
     /// Window title last sent to the OS.
     caption: String,
     /// The `mithu://` scheme is registered on the shared web context once.
@@ -712,6 +716,8 @@ impl App {
             painted_generation: 0,
             memory: Memory(mithu_ui::memory::Monitor::new()),
             hover: Hit::None,
+            ui: mithu_ui::browser_ui::Ui::default(),
+            ui_frame: mithu_ui::browser_ui::Frame::default(),
             caption: String::new(),
             mithu_scheme: false,
         }
@@ -968,20 +974,20 @@ impl App {
     }
 
     fn apply_bounds(&mut self) {
-        let (active, top, width, height) = {
-            let model = self.model();
-            let active = model.active().map(|tab| tab.id);
-            (
-                active,
-                chrome_top(chrome::bookmarks_bar_visible(model.bookmarks_open, !model.bookmarks.is_empty()), self.scale),
-                self.config.width,
-                self.config.height,
-            )
+        self.sync_ui();
+        let active = self.model().active().map(|tab| tab.id);
+        let scale = if self.scale > 0.0 { self.scale } else { 1.0 };
+        let page = self.ui_frame.page;
+        let (x, y, w, h) = match page {
+            Some(r) => (
+                (r.0 * scale) as i32,
+                (r.1 * scale) as i32,
+                (r.2 * scale).max(1.0) as u32,
+                (r.3 * scale).max(1.0) as u32,
+            ),
+            // Internal v0.5 screen: no web surface, hide the webview.
+            None => (0, self.config.height as i32, 1, 1),
         };
-        let x = 0;
-        let y = top as i32;
-        let w = width.max(1.0) as u32;
-        let h = (height - top).max(1.0) as u32;
         let bounds = Rect {
             position: WryPos::new(x, y).into(),
             size: WrySize::new(w, h).into(),
@@ -1317,6 +1323,15 @@ impl App {
     }
 
     fn click(&mut self, x: f32, y: f32) {
+        self.sync_ui();
+        let scale = if self.scale > 0.0 { self.scale } else { 1.0 };
+        if let Some(action) = self.ui_frame.hit(x / scale, y / scale) {
+            self.ui_action(action);
+            return;
+        }
+        if self.ui.screen().is_some() {
+            return;
+        }
         let hit = {
             let model = self.model();
             chrome::hit(&self.paint_state(&model), x, y)
@@ -2285,6 +2300,7 @@ impl App {
             return;
         }
         self.model().suggestion = None;
+        self.ui.dispatch(mithu_ui::browser_ui::Action::Dismiss);
         self.load_in_active(&text);
     }
 
@@ -2504,6 +2520,201 @@ impl App {
         }
     }
 
+
+    /// Publish real tabs/profile into the v0.5 chrome and rebuild its frame.
+    fn sync_ui(&mut self) {
+        let (tabs, active, profile, dark, bookmarks_bar, shortcuts) = {
+            let model = self.model();
+            let tabs = model
+                .tabs
+                .iter()
+                .map(|tab| mithu_ui::browser_ui::Tab {
+                    id: tab.id,
+                    page: mithu_ui::browser_ui::Page {
+                        title: tab.title.clone(),
+                        url: if tab.url == "about:newtab" { String::new() } else { tab.url.clone() },
+                        loading: tab.loading,
+                        audible: false,
+                        muted: false,
+                        zoom_percent: (model.prefs.zoom * 100.0).round() as u16,
+                        can_back: tab.can_back,
+                        can_forward: tab.can_forward,
+                        bookmarked: model.bookmarks.iter().any(|m| mithu_ui::frame::same_url(&m.1, &tab.url)),
+                    },
+                })
+                .collect::<Vec<_>>();
+            let active = model.active().map(|t| t.id).unwrap_or(1);
+            let shortcuts = model
+                .prefs
+                .shortcuts
+                .iter()
+                .map(|s| (s.title.clone(), s.url.clone()))
+                .collect::<Vec<_>>();
+            (
+                tabs,
+                active,
+                mithu_ui::v05::profile_from_prefs(&model.prefs),
+                model.prefs.dark(),
+                model.bookmarks_open,
+                shortcuts,
+            )
+        };
+        self.ui.sync_tabs(tabs, active);
+        {
+            let model = self.model();
+            if model.omnibox_focused {
+                if self.ui.editing().is_none() {
+                    self.ui.dispatch(mithu_ui::browser_ui::Action::Address);
+                }
+                if self.ui.editing() != Some(model.omnibox.as_str()) {
+                    let text = model.omnibox.clone();
+                    self.ui.replace(&text);
+                }
+            }
+        }
+        self.ui.set_profile(profile);
+        self.ui.dark = dark;
+        self.ui.bookmarks_bar = bookmarks_bar;
+        if !shortcuts.is_empty() {
+            self.ui.shortcuts = shortcuts;
+        }
+        let scale = if self.scale > 0.0 { self.scale } else { 1.0 };
+        self.ui_frame = self.ui.frame(self.config.width / scale, self.config.height / scale);
+    }
+
+    /// Run one v0.5 chrome action against the real tabs/profile.
+    fn ui_action(&mut self, action: mithu_ui::browser_ui::Action) {
+        use mithu_ui::browser_ui::{Action, Command, Request};
+        self.sync_ui();
+        for cmd in self.ui.dispatch(action) {
+            match cmd {
+                Command::Create(_) => self.open_tab("about:newtab", true),
+                Command::Close(id) => {
+                    if let Some(i) = self.model().tabs.iter().position(|t| t.id == id) {
+                        self.close_index(i);
+                    }
+                }
+                Command::Activate(id) => {
+                    if let Some(i) = self.model().tabs.iter().position(|t| t.id == id) {
+                        self.select_tab(i);
+                    }
+                }
+                Command::Navigate(_, url) => self.load_in_active(&url),
+                Command::Back(_) => self.go_back(),
+                Command::Forward(_) => self.go_forward(),
+                Command::Reload(_) => self.reload_or_stop(),
+                Command::Stop(_) => self.reload_or_stop(),
+                Command::Bookmark(_, _) => self.toggle_bookmark(),
+                Command::History | Command::Bookmarks | Command::Downloads | Command::Settings => {}
+                Command::Request(req) => self.ui_request(req),
+            }
+        }
+        // Address editing lives in the v0.5 UI; mirror it for shortcuts.
+        let editing = self.ui.editing().map(|s| s.to_string());
+        {
+            let mut model = self.model();
+            model.omnibox_focused = editing.is_some();
+            if let Some(text) = editing {
+                model.omnibox = text;
+            }
+        }
+        self.sync_ui();
+        self.apply_bounds();
+        self.request_redraw();
+    }
+
+    fn ui_request(&mut self, req: mithu_ui::browser_ui::Request) {
+        use mithu_ui::browser_ui::Request;
+        match req {
+            Request::NewWindow => spawn_window(false),
+            Request::NewPrivateWindow => spawn_window(true),
+            Request::Fullscreen(_) => {
+                if let Some(window) = &self.window {
+                    let full = window.fullscreen().is_some();
+                    window.set_fullscreen(if full { None } else { Some(winit::window::Fullscreen::Borderless(None)) });
+                }
+            }
+            Request::Zoom(_, step) => self.zoom_step(step),
+            Request::Find(_) => {
+                let mut model = self.model();
+                model.find_open = true;
+                model.find_focused = true;
+            }
+            Request::Print(_) => {
+                if let Some(webview) = self.active_webview() {
+                    let _ = webview.print();
+                }
+            }
+            Request::SiteSettings(_) | Request::SiteControls(_) => {
+                self.model().page_info = true;
+            }
+            Request::ClearHistory => {
+                let mut model = self.model();
+                model.prefs.history.clear();
+                mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
+            }
+            Request::RemoveBookmark(id) => {
+                let mut model = self.model();
+                if let Some(b) = model.prefs.bookmarks.get((id - 1) as usize).cloned() {
+                    model.prefs.bookmarks.retain(|m| m.url != b.url);
+                    model.bookmarks.retain(|m| m.1 != b.url);
+                    mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
+                }
+            }
+            Request::Forget(id) => {
+                // History records are published newest-first.
+                let mut model = self.model();
+                let len = model.prefs.history.len();
+                if (id as usize) <= len {
+                    model.prefs.history.remove(len - id as usize);
+                    mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
+                }
+            }
+            Request::OpenDownload(_) => self.load_in_active("mithu://downloads"),
+            Request::SetProvider(name) => {
+                let mut model = self.model();
+                model.prefs.search = name.to_ascii_lowercase();
+                mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
+                mithu_ui::pages::sync_runtime(&model.prefs);
+            }
+            Request::AskDownload(on) => {
+                let mut model = self.model();
+                model.prefs.ask_where = on;
+                mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
+            }
+            Request::RestoreSession(on) => {
+                let mut model = self.model();
+                model.prefs.startup = if on { "restore".into() } else { "newtab".into() };
+                mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
+            }
+            Request::SetFontSize(px) => {
+                let mut model = self.model();
+                model.prefs.font_px = px as u32;
+                mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
+            }
+            Request::HardwareAcceleration(on) => {
+                let mut model = self.model();
+                model.prefs.hardware = on;
+                mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
+            }
+            Request::SetLanguage(lang) => {
+                let mut model = self.model();
+                model.prefs.languages = lang.to_string();
+                mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
+            }
+            Request::MakeDefault => {
+                let mut model = self.model();
+                model.prefs.prompt_default = true;
+                mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
+            }
+            // Extensions are not installed by this build; the screen
+            // shows the real (empty) list and requests are no-ops.
+            Request::Enable(_, _) | Request::Pin(_, _) | Request::Uninstall(_)
+            | Request::Launch(_) | Request::ChooseExtension
+            | Request::BlockThirdParty(_) | Request::SetMuted(_, _) => {}
+        }
+    }
+
     fn redraw(&mut self) {
         self.sync_history_flags();
         let Some(window) = self.window.clone() else {
@@ -2529,13 +2740,12 @@ impl App {
         }
         let px_w = width.get();
         let px_h = height.get();
+        self.sync_ui();
         let (pixels, hover, generation) = {
             let mut pixels = vec![0x00ff_ffff; (px_w as usize) * (px_h as usize)];
+            mithu_ui::v05::paint(&mut pixels, px_w, px_h, &self.fonts, &self.ui_frame, self.scale);
             let model = self.model();
-            let state = self.paint_state(&model);
-            chrome::paint(&mut pixels, px_w, px_h, &state);
-            let hover = chrome::hit(&state, model.pointer.0, model.pointer.1);
-            (pixels, hover, model.generation)
+            (pixels, Hit::None, model.generation)
         };
         self.hover = hover;
         self.painted_generation = generation;

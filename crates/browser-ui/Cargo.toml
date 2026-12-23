@@ -1,0 +1,23 @@
+[package]
+name = "browser-ui"
+version = "0.5.0"
+edition = "2021"
+description = "Mithu browser chrome v0.5, independent of the window system and page engine"
+license = "Apache-2.0"
+publish = false
+
+[features]
+linux-preview = []
+linux-demo = ["linux-preview"]
+
+[[example]]
+name = "window"
+required-features = ["linux-demo"]
+
+[[example]]
+name = "preview"
+required-features = ["linux-preview"]
+
+
+[lints]
+workspace = true
