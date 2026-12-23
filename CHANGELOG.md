@@ -1,3 +1,7 @@
+## 0.3.13
+
+The main Android app is now really Servo. The `servo` flavor links the official Servo Android library (v0.9.0 AAR, `libservoshell.so`, downloaded at build time and SHA-256 verified) and renders pages with the Servo engine under the same v0.5 chrome, with a native new-tab page, the Chrome-style tab grid, history, bookmarks, share and dark mode. It no longer uses the system WebView; that remains Mithu Lite. The release workflow now fails if the main APK does not contain `libservoshell.so`. Honest limits: Servo's embedding API exposes one surface, so tabs share it, tab cards show the address instead of a page thumbnail, and private tabs only suppress history recording; find-in-page, text zoom, desktop site, downloads, file upload and per-site permission prompts are not available in the Servo edition yet, and it needs Android 10+ on arm64.
+
 ## 0.3.11
 
 Default new-tab shortcuts now use each site's original icon file, downloaded from its official domain and bundled in `assets/shortcuts/`, instead of marks drawn in code. Mobile and desktop both paint the downloaded icons offline.

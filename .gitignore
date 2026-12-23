@@ -21,3 +21,6 @@ __pycache__/
 .DS_Store
 *.swp
 *~
+
+# Downloaded Servo Android library (pinned + checksum-verified in app/build.gradle.kts)
+mobile/android/app/libs/*.aar

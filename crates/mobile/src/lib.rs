@@ -2,8 +2,9 @@
 //!
 //! Both apps use the same `mithu://` documents as the desktop builds. Lite is
 //! a system web view (`org.mithu.lite`). The Servo edition is a separate
-//! install id (`org.mithu.servo`) so the two can sit side by side. This crate
-//! does not link Servo or a web view: the platform projects under `mobile/`
+//! install id (`org.mithu.servo`) so the two can sit side by side, and its
+//! Android flavor links the real Servo engine. This crate itself does not
+//! link Servo or a web view: the platform projects under `mobile/`
 //! load the HTML this crate builds, and the shell state itself (tabs,
 //! omnibox, menu, switcher) lives in [`browser`], painted by
 //! `mithu_ui::mobile`. Signing an APK or IPA needs the Android SDK or Xcode,
