@@ -16,6 +16,8 @@ pub mod menus;
 pub mod mobile;
 pub mod pages;
 pub mod scroll;
+pub mod v05;
+pub use browser_ui;
 
 /// Top of the toolbar: kTabStripHeight (41) minus kTabstripToolbarOverlap (1).
 pub const TAB_H: f32 = 40.0;

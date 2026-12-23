@@ -3881,7 +3881,7 @@ fn paint_permission(pixels: &mut [u32], width: u32, height: u32, state: &State<'
 // Raster primitives.
 
 /// Composite an anti-aliased path into the 0RGB buffer.
-fn fill_path(pixels: &mut [u32], width: u32, height: u32, path: &Path, color: u32, alpha: u8) {
+pub(crate) fn fill_path(pixels: &mut [u32], width: u32, height: u32, path: &Path, color: u32, alpha: u8) {
     if alpha == 0 {
         return;
     }
@@ -3914,7 +3914,7 @@ fn fill_path(pixels: &mut [u32], width: u32, height: u32, path: &Path, color: u3
     }
 }
 
-fn rrect4(x: f32, y: f32, w: f32, h: f32, tl: f32, tr: f32, br: f32, bl: f32) -> Option<Path> {
+pub(crate) fn rrect4(x: f32, y: f32, w: f32, h: f32, tl: f32, tr: f32, br: f32, bl: f32) -> Option<Path> {
     const K: f32 = 0.552_284_8;
     if w <= 0.0 || h <= 0.0 {
         return None;
@@ -3944,7 +3944,7 @@ fn rrect4(x: f32, y: f32, w: f32, h: f32, tl: f32, tr: f32, br: f32, bl: f32) ->
     p.finish()
 }
 
-fn fill_round(pixels: &mut [u32], width: u32, height: u32, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32) {
+pub(crate) fn fill_round(pixels: &mut [u32], width: u32, height: u32, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32) {
     fill_round_alpha(pixels, width, height, x, y, w, h, radius, color, 255);
 }
 
@@ -4118,8 +4118,27 @@ fn blit_favicon(pixels: &mut [u32], width: u32, height: u32, x: f32, y: f32, des
     }
 }
 
-fn draw_text(pixels: &mut [u32], width: u32, height: u32, fonts: &FontBook, x: f32, baseline: f32, size: f32, color: u32, text: &str) {
+pub(crate) fn draw_text(pixels: &mut [u32], width: u32, height: u32, fonts: &FontBook, x: f32, baseline: f32, size: f32, color: u32, text: &str) {
     draw_text_fade(pixels, width, height, fonts, x, baseline, size, color, text, f32::MIN, f32::MAX, 0.0);
+}
+
+/// Bold-aware text for the v0.5 chrome painter.
+pub(crate) fn draw_text_weight(pixels: &mut [u32], width: u32, height: u32, fonts: &FontBook, x: f32, baseline: f32, size: f32, color: u32, text: &str, bold: bool, clip_right: f32) {
+    let size = snap(size, paint_scale()).max(1.0);
+    let glyphs = fonts.shape(text, size, bold, false, "");
+    let lut = text_lut(color);
+    let baseline = baseline.round();
+    let mut pen = x.round();
+    for glyph in glyphs {
+        if pen >= clip_right { break; }
+        blit_glyph(pixels, width, height, pen, baseline, &glyph, color, f32::MIN, clip_right, 0.0, lut);
+        pen += glyph.advance;
+    }
+}
+
+pub(crate) fn text_width_weight(fonts: &FontBook, text: &str, size: f32, bold: bool) -> f32 {
+    let size = snap(size, paint_scale()).max(1.0);
+    fonts.shape(text, size, bold, false, "").iter().map(|g| g.advance).sum()
 }
 
 fn draw_text_fade(
@@ -4171,7 +4190,7 @@ fn text_lut(color: u32) -> &'static [u8; 256] {
     if luma < 128 { DARK_TEXT.get_or_init(|| build(1.45)) } else { LIGHT_TEXT.get_or_init(|| build(1.2)) }
 }
 
-fn text_width(fonts: &FontBook, text: &str, size: f32) -> f32 {
+pub(crate) fn text_width(fonts: &FontBook, text: &str, size: f32) -> f32 {
     let size = snap(size, paint_scale()).max(1.0);
     fonts.shape(text, size, false, false, "").iter().map(|glyph| glyph.advance).sum()
 }
@@ -4226,7 +4245,7 @@ fn blit_glyph(
     }
 }
 
-fn fill_rect(pixels: &mut [u32], width: u32, height: u32, x: f32, y: f32, w: f32, h: f32, color: u32) {
+pub(crate) fn fill_rect(pixels: &mut [u32], width: u32, height: u32, x: f32, y: f32, w: f32, h: f32, color: u32) {
     let x0 = x.round().max(0.0) as u32;
     let y0 = y.round().max(0.0) as u32;
     let x1 = (x + w).round().clamp(0.0, width as f32) as u32;
@@ -4258,14 +4277,14 @@ fn mix(fg: u32, bg: u32, alpha: u8) -> u32 {
     ch(16) | ch(8) | ch(0)
 }
 
-fn put(pixels: &mut [u32], width: u32, height: u32, x: i32, y: i32, color: u32) {
+pub(crate) fn put(pixels: &mut [u32], width: u32, height: u32, x: i32, y: i32, color: u32) {
     if x < 0 || y < 0 || x >= width as i32 || y >= height as i32 {
         return;
     }
     pixels[(y as u32 * width + x as u32) as usize] = color;
 }
 
-fn blend(pixels: &mut [u32], width: u32, height: u32, x: i32, y: i32, color: u32, alpha: u8) {
+pub(crate) fn blend(pixels: &mut [u32], width: u32, height: u32, x: i32, y: i32, color: u32, alpha: u8) {
     if x < 0 || y < 0 || x >= width as i32 || y >= height as i32 {
         return;
     }

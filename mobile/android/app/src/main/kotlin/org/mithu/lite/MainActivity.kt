@@ -20,11 +20,10 @@ import androidx.webkit.*
 import org.json.*
 import java.io.File
 /**
- * Mithu mobile browser shell. Own implementation, Chrome-mobile-shaped
- * UX: omnibox, tabs (incl. incognito), menu, history, bookmarks,
- * downloads, find, desktop mode, zoom, dark mode, share, settings and
- * site permissions. Responsive: toolbar/bottom bar adapt to width and
- * orientation; system-bar insets respected (edge-to-edge safe).
+ * Mithu mobile browser shell, v0.5 UI: top Home/address/Menu bar and
+ * a 56dp bottom bar (Back, Forward, New tab, tab count, Menu), menu
+ * sheet, tab grid and management screens in the v0.5 palette, wired to
+ * the real WebViews and stored history/bookmarks/downloads.
  */
 class MainActivity : AppCompatActivity() {
  private class Tab(val web:WebView,var title:String,val incognito:Boolean,var desktop:Boolean=false)
@@ -40,9 +39,12 @@ class MainActivity : AppCompatActivity() {
    val uris=if(r.resultCode==RESULT_OK){val d=r.data; when{ d?.clipData!=null->Array(d.clipData!!.itemCount){d.clipData!!.getItemAt(it).uri}; d?.data!=null->arrayOf(d.data!!); else->null}}else null
    fileCallback?.onReceiveValue(uris); fileCallback=null }
  private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
- private fun bg()=if(dark)Color.rgb(32,33,36)else Color.WHITE
+ private fun bg()=if(dark)Color.rgb(41,42,45)else Color.WHITE
  private fun fg()=if(dark)Color.rgb(232,234,237)else Color.rgb(32,33,36)
- private fun pill()=if(dark)Color.rgb(53,54,58)else Color.rgb(237,242,250)
+ private fun muted()=if(dark)Color.rgb(189,193,198)else Color.rgb(83,91,102)
+ private fun card()=if(dark)Color.rgb(54,57,64)else Color.rgb(246,248,251)
+ private fun accent()=if(dark)Color.rgb(168,199,250)else Color.rgb(11,87,208)
+ private fun pill()=if(dark)Color.rgb(57,59,64)else Color.rgb(239,243,250)
  @SuppressLint("SetJavaScriptEnabled")
  override fun onCreate(s:Bundle?){super.onCreate(s)
   dark=prefs.getBoolean("dark",false); zoom=prefs.getInt("zoom",100); desktopDefault=prefs.getBoolean("desktop",false)
@@ -56,7 +58,7 @@ class MainActivity : AppCompatActivity() {
   root.addView(progress,LinearLayout.LayoutParams(-1,dp(3)))
   findBar=buildFindBar(); root.addView(findBar,LinearLayout.LayoutParams(-1,dp(52)))
   pages=FrameLayout(this); root.addView(pages,LinearLayout.LayoutParams(-1,0,1f))
-  root.addView(bottomBar(),LinearLayout.LayoutParams(-1,dp(52)))
+  root.addView(bottomBar(),LinearLayout.LayoutParams(-1,dp(56)))
   setContentView(root)
   onBackPressedDispatcher.addCallback(this,object:OnBackPressedCallback(true){override fun handleOnBackPressed(){
    if(findBar.visibility==View.VISIBLE){hideFind();return}
@@ -74,12 +76,13 @@ class MainActivity : AppCompatActivity() {
    setOnEditorActionListener{_,a,_ -> if(a==EditorInfo.IME_ACTION_GO){load(parse(text.toString()));true}else false}
    setOnFocusChangeListener{_,f->if(f)selectAll()}}
   bar.addView(address,LinearLayout.LayoutParams(0,dp(48),1f))
-  tabsBtn=btn(""){showTabs()}; bar.addView(tabsBtn,LinearLayout.LayoutParams(dp(48),dp(48)))
   bar.addView(btn("⋮"){showMenu(it)},LinearLayout.LayoutParams(dp(48),dp(48))); return bar}
  private fun bottomBar():View{val bar=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER;setBackgroundColor(bg())}
-  listOf("‹" to {tabs.getOrNull(current)?.web?.goBack()},"›" to {tabs.getOrNull(current)?.web?.goForward()},
-   "⟳" to {tabs.getOrNull(current)?.web?.reload()},"＋" to {openTab(assetUrl("newtab.html"),false)},
-   "▦" to {showTabs()}).forEach{(l,a)->bar.addView(btn(l){a()},LinearLayout.LayoutParams(0,dp(52),1f))}; return bar}
+  bar.addView(btn("‹"){tabs.getOrNull(current)?.web?.goBack()},LinearLayout.LayoutParams(0,dp(56),1f))
+  bar.addView(btn("›"){tabs.getOrNull(current)?.web?.goForward()},LinearLayout.LayoutParams(0,dp(56),1f))
+  bar.addView(btn("＋"){openTab(assetUrl("newtab.html"),false)},LinearLayout.LayoutParams(0,dp(56),1f))
+  tabsBtn=btn(""){showTabs()}; bar.addView(tabsBtn,LinearLayout.LayoutParams(0,dp(56),1f))
+  bar.addView(btn("⋮"){showMenu(it)},LinearLayout.LayoutParams(0,dp(56),1f)); return bar}
  private fun buildFindBar():LinearLayout{val bar=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setBackgroundColor(bg());visibility=View.GONE}
   findInput=EditText(this).apply{hint="Find in page";isSingleLine=true;setTextColor(fg());imeOptions=EditorInfo.IME_ACTION_SEARCH
    setOnEditorActionListener{_,_,_->doFind();true}
@@ -159,35 +162,59 @@ class MainActivity : AppCompatActivity() {
   if(tabs.isEmpty())openTab(assetUrl("newtab.html"),false) else selectTab(minOf(i,tabs.lastIndex))}
  private fun refresh(){tabsBtn.text=tabs.size.toString()}
  private fun load(u:String){tabs.getOrNull(current)?.web?.loadUrl(u)}
- private fun showTabs(){val labels=tabs.mapIndexed{i,t->(if(i==current)"● " else "")+(if(t.incognito)"🕶 " else "")+t.title.ifBlank{t.web.url?:"New Tab"}}.toTypedArray()
+ private fun showTabs(){val labels=tabs.mapIndexed{i,t->(if(i==current)"● " else "")+(if(t.incognito)"Private · " else "")+t.title.ifBlank{t.web.url?:"New Tab"}}.toMutableList()
+  labels.add("＋ New tab"); labels.add("＋ New private tab"); labels.add("✕ Close current tab")
+  sheet("Tabs",labels){w->when(w){tabs.size->openTab(assetUrl("newtab.html"),false)
+   tabs.size+1->openTab(assetUrl("newtab.html"),true);tabs.size+2->closeTab(current);else->selectTab(w)}}}
   AlertDialog.Builder(this).setTitle("Tabs").setItems(labels){_,w->selectTab(w)}
    .setPositiveButton("New tab"){_,_->openTab(assetUrl("newtab.html"),false)}
    .setNeutralButton("New incognito"){_,_->openTab(assetUrl("newtab.html"),true)}
    .setNegativeButton("Close current"){_,_->closeTab(current)}.show()}
  private fun showList(key:String,title:String){val a=list(key);val items=(a.length()-1 downTo 0).map{a.optJSONObject(it)}
   if(items.isEmpty()){toast("No $title yet");return}
+  val labels=items.map{(it?.optString("title")?:"")+"
+"+(it?.optString("url")?:"")}.toMutableList(); labels.add("Clear all")
+  sheet(title,labels){w->if(w==items.size){saveList(key,JSONArray());toast("$title cleared")}
+   else items[w]?.optString("url")?.let{load(it)}}}
+  if(items.isEmpty()){toast("No $title yet");return}
   AlertDialog.Builder(this).setTitle(title).setItems(items.map{it?.optString("title")+"\n"+it?.optString("url")}.toTypedArray()){_,w->
    items[w]?.optString("url")?.let{load(it)}}
    .setNeutralButton("Clear all"){_,_->saveList(key,JSONArray());toast("$title cleared")}
    .setNegativeButton("Close",null).show()}
+
+ // v0.5 sheet: rounded card anchored to the bottom, 52dp rows.
+ private fun sheet(title:String,items:List<String>,pick:(Int)->Unit){
+  val dlg=AlertDialog.Builder(this).create()
+  val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL
+   background=GradientDrawable().apply{cornerRadius=dp(24).toFloat();setColor(bg())}
+   setPadding(dp(8),dp(16),dp(8),dp(16))}
+  if(title.isNotEmpty())box.addView(TextView(this).apply{text=title;textSize=18f;setTextColor(fg());setPadding(dp(16),0,dp(16),dp(8))})
+  val list=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+  items.forEachIndexed{i,label->
+   list.addView(TextView(this).apply{text=label;textSize=16f;setTextColor(fg());gravity=Gravity.CENTER_VERTICAL
+    setPadding(dp(16),0,dp(16),0);setOnClickListener{dlg.dismiss();pick(i)}},
+    LinearLayout.LayoutParams(-1,dp(52)))}
+  box.addView(ScrollView(this).apply{addView(list)},LinearLayout.LayoutParams(-1,-2))
+  dlg.setView(box); dlg.show()
+  dlg.window?.apply{setGravity(Gravity.BOTTOM);setLayout(-1,-2);setBackgroundDrawableResource(android.R.color.transparent)}}
  private fun toast(m:String)=Toast.makeText(this,m,Toast.LENGTH_SHORT).show()
- private fun showMenu(anchor:View){val m=PopupMenu(this,anchor);val t=tabs.getOrNull(current)
+ private fun showMenu(anchor:View){val t=tabs.getOrNull(current)
   val items=listOf("New tab","New incognito tab","History","Downloads","Bookmarks","☆ Add bookmark","Share","Find in page",
    "Desktop site: ${if(t?.desktop==true)"On" else "Off"}","Zoom: $zoom%","Dark mode: ${if(dark)"On" else "Off"}",
    "Site permissions","Clear browsing data","Settings","Help & feedback","About Mithu")
-  items.forEachIndexed{i,s->m.menu.add(0,i,i,s)}
-  m.setOnMenuItemClickListener{when(it.itemId){
+  sheet("",items){id->when(id){
    0->openTab(assetUrl("newtab.html"),false);1->openTab(assetUrl("newtab.html"),true)
    2->showList("history","History");3->showDownloads();4->showList("bookmarks","Bookmarks")
    5->{t?.web?.url?.let{u->addEntry("bookmarks",t.title,u);toast("Bookmarked")}}
    6->share();7->{findBar.visibility=View.VISIBLE;findInput.requestFocus()}
    8->{t?.let{x->x.desktop=!x.desktop;applyDesktop(x)}}
    9->showZoom();10->{dark=!dark;prefs.edit().putBoolean("dark",dark).apply();recreate()}
-   11->showPermissions();12->clearData();13->showSettings();14->load(assetUrl("settings.html"));15->showAbout()};true};m.show()}
+   11->showPermissions();12->clearData();13->showSettings();14->load(assetUrl("settings.html"));15->showAbout()}}}
  private fun share(){val u=tabs.getOrNull(current)?.web?.url?:return
   startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply{type="text/plain";putExtra(Intent.EXTRA_TEXT,u)
    putExtra(Intent.EXTRA_SUBJECT,tabs[current].title)},"Share"))}
  private fun showZoom(){val opts=arrayOf(50,75,90,100,110,125,150,200)
+  sheet("Text zoom",opts.map{"$it%"}){w->zoom=opts[w];prefs.edit().putInt("zoom",zoom).apply();tabs.forEach{it.web.settings.textZoom=zoom}}}
   AlertDialog.Builder(this).setTitle("Text zoom").setItems(opts.map{"$it%"}.toTypedArray()){_,w->
    zoom=opts[w];prefs.edit().putInt("zoom",zoom).apply();tabs.forEach{it.web.settings.textZoom=zoom}}.show()}
  private fun showPermissions(){val origin=tabs.getOrNull(current)?.web?.url?:""
@@ -199,7 +226,12 @@ class MainActivity : AppCompatActivity() {
   .setPositiveButton("Clear"){_,_->saveList("history",JSONArray());CookieManager.getInstance().removeAllCookies(null)
    WebStorage.getInstance().deleteAllData();tabs.forEach{it.web.clearCache(true);it.web.clearHistory()};toast("Cleared")}
   .setNegativeButton("Cancel",null).show()}
- private fun showSettings(){val labels=arrayOf("Dark mode: ${if(dark)"On" else "Off"}","Desktop site by default: ${if(desktopDefault)"On" else "Off"}",
+ private fun showSettings(){val labels=listOf("Dark mode: ${if(dark)"On" else "Off"}","Desktop site by default: ${if(desktopDefault)"On" else "Off"}",
+   "Text zoom: $zoom%","Search engine: DuckDuckGo","Clear browsing data","About Mithu")
+  sheet("Settings",labels){w->when(w){
+   0->{dark=!dark;prefs.edit().putBoolean("dark",dark).apply();recreate()}
+   1->{desktopDefault=!desktopDefault;prefs.edit().putBoolean("desktop",desktopDefault).apply();toast("Saved")}
+   2->showZoom();3->toast("DuckDuckGo");4->clearData();5->showAbout()}}}
    "Text zoom: $zoom%","Search engine: DuckDuckGo","Clear browsing data","About Mithu")
   AlertDialog.Builder(this).setTitle("Settings").setItems(labels){_,w->when(w){
    0->{dark=!dark;prefs.edit().putBoolean("dark",dark).apply();recreate()}
@@ -207,6 +239,9 @@ class MainActivity : AppCompatActivity() {
    2->showZoom();3->toast("DuckDuckGo");4->clearData()
    5->showAbout()}}.show()}
  private fun showDownloads(){val a=list("downloads");val items=(a.length()-1 downTo 0).map{a.optJSONObject(it)}
+  if(items.isEmpty()){toast("No downloads yet");return}
+  sheet("Downloads",items.map{it?.optString("title")?:""}){_->
+   try{startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))}catch(e:Exception){toast("Open Files > Downloads")}}}
   if(items.isEmpty()){toast("No downloads yet");return}
   AlertDialog.Builder(this).setTitle("Downloads").setItems(items.map{it?.optString("title")}.toTypedArray()){_,_->
    try{startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))}catch(e:Exception){toast("Open Files > Downloads")}}

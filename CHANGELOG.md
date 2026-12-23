@@ -1,3 +1,7 @@
+## 0.3.8
+
+New v0.5 browser UI on desktop and mobile, replacing the old design: tab strip with loading spinner and audio indicator, omnibox with site-settings tune/lock, menu with New window and zoom row, settings/history/bookmarks/downloads/extensions screens, dark mode with light favicon discs, and a mobile layout with a 56px bottom bar. Real tabs, history, bookmarks, downloads and preferences drive every screen. Release still ships both Android APKs (Mithu and Mithu Lite).
+
 ## 0.3.7
 
 Android release now ships both APK flavors: Mithu (servo flavor, org.mithu.servo) and Mithu Lite (org.mithu.lite), alongside Linux, macOS, Windows, and unsigned iOS builds. Home page no longer shows the internal home URL in the address bar.
