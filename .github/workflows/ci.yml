@@ -86,11 +86,11 @@ jobs:
           java-version: "17"
       - uses: android-actions/setup-android@v4
         with:
-          packages: platforms;android-35 build-tools;35.0.0 platform-tools
+          packages: platforms;android-37.2 build-tools;37.0.0 platform-tools
           log-accepted-android-sdk-licenses: false
       - uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: "8.11.1"
+          gradle-version: "9.9.2"
           cache-provider: basic
       - name: Build the debug APK
         working-directory: mobile/android

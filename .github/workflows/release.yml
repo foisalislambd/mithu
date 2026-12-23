@@ -195,11 +195,11 @@ jobs:
           java-version: "17"
       - uses: android-actions/setup-android@v4
         with:
-          packages: platforms;android-35 build-tools;35.0.0 platform-tools
+          packages: platforms;android-37.2 build-tools;37.0.0 platform-tools
           log-accepted-android-sdk-licenses: false
       - uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: "8.11.1"
+          gradle-version: "9.9.2"
           cache-provider: basic
       - name: Build the APK
         working-directory: mobile/android
@@ -212,6 +212,14 @@ jobs:
           test -n "$lite" && test -n "$servo"
           cp "$lite" mithu-lite-android.apk
           cp "$servo" mithu-android.apk
+          # The main APK must carry the real Servo engine, and Lite
+          # must not: fail the release rather than ship a WebView
+          # shell under the Servo name again.
+          unzip -l mithu-android.apk | grep -q "lib/arm64-v8a/libservoshell.so"
+          if unzip -l mithu-lite-android.apk | grep -q "libservoshell"; then
+            echo "lite APK unexpectedly contains Servo" >&2; exit 1
+          fi
+          ls -l mithu-android.apk mithu-lite-android.apk
       - uses: actions/upload-artifact@v7
         with:
           name: mithu-android-apk

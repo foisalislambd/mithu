@@ -11,7 +11,7 @@
   <a href="https://github.com/foisalislambd/mithu/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/foisalislambd/mithu/ci.yml?branch=main&amp;label=CI"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <a href="https://github.com/foisalislambd/mithu/releases"><img alt="Platforms: Linux, macOS, Windows" src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey"></a>
-  <a href="VERSION.md"><img alt="Version 0.3.12" src="https://img.shields.io/badge/version-0.3.12-2ea44f"></a>
+  <a href="VERSION.md"><img alt="Version 0.3.13" src="https://img.shields.io/badge/version-0.3.13-2ea44f"></a>
 </p>
 
 ## Contents
@@ -204,26 +204,26 @@ cargo test --workspace
 
 ## Mobile
 
-The phone projects are in the tree. They are not published as release artifacts, and neither one links Servo yet. `tools/install-mobile-assets.sh` writes the shared internal pages (new tab, history, downloads, bookmarks, settings), the logo, and the fonts at build time. Those files are not committed.
+The phone projects are in the tree. The Android `servo` flavor links the real Servo engine; Lite and iOS use the system web view. `tools/install-mobile-assets.sh` writes the shared internal pages (new tab, history, downloads, bookmarks, settings), the logo, and the fonts at build time. Those files are not committed.
 
 The phone frame is designed after the Chromium browser on Android and is shared by both editions:
 
 - `crates/ui::mobile` paints it and hit-tests it, in the same one-state/one-paint architecture as the desktop frame: a 56dp top toolbar (the reference's default is the top bar; there is no bottom toolbar and no tab strip on phones) with a 48dp omnibox pill, a tab-count button, and an overflow (⋮) button; 48dp touch targets throughout; the overflow menu as a sheet with an icon action row (forward, reload, bookmark, page info) over list rows; a two-column grid tab switcher; an omnibox that expands across the bar while editing, with the suggestion dropdown under it; and a progress line at the top of the page. Lite's sheet keeps the essentials (new tab, history, downloads, bookmarks, share, find, settings, help); the full sheet adds private tabs, Add to Home screen, and the Desktop site toggle.
 - `crates/mobile::browser` is the shell model both phone hosts drive: tabs and their session history, the omnibox edit buffer and suggestions, menu and switcher state, bookmarks, and download records. It turns frame hits into effects (`Load`, `OpenInternal`, `Share`, …) that the host executes against its web view.
-- The Android and iOS shells below host system web views under a native toolbar in the same layout (56dp bar, omnibox field, tab-count button, overflow menu with the Lite items), with one web view per tab and downloads handed to the system download manager on Android.
+- The Android Lite and iOS shells host system web views under a native toolbar in the same layout (56dp bar, omnibox field, tab-count button, overflow menu with the Lite items), with one web view per tab and downloads handed to the system download manager on Android. The Android `servo` flavor keeps the same chrome but renders pages with Servo itself (the pinned official Servo Android library, `libservoshell.so`, downloaded at build time and checksum-verified); its tabs share Servo's one embedding surface, and find-in-page, zoom, desktop UA, downloads and per-site permission prompts wait on Servo embedding APIs.
 
 | | Android | iOS |
 | --- | --- | --- |
 | Path | `mobile/android` | `mobile/ios` |
 | What builds | A Gradle app, flavors `lite` and `servo` | `MithuLite.swift`, a WKWebView controller, plus `Info.plist` |
 | App id | `org.mithu.lite` and `org.mithu.servo` | `org.mithu.lite` |
-| Engine today | Android WebView | WKWebView |
+| Engine today | `servo` flavor: Servo; `lite` flavor: Android WebView | WKWebView |
 
-Android uses compile SDK 35 and min SDK 26. `versionName` and `versionCode` follow `VERSION.md` (0.1.7 is code 1007). CI builds a debug APK, which the Android Gradle Plugin signs with the debug keystore (`gradle assembleDebug` in `mobile/android`). `tools/ios-unsigned.sh` compiles `MithuLite.swift` into an unsigned `MithuLite.app` with the iOS SDK. That is not an App Store archive. Icons for both platforms are in `assets/android`, `assets/android-lite`, and `assets/ios`.
+Android uses compile SDK 37.2 (Servo's library requires it), min SDK 26 for Lite and 29 for the arm64-only Servo flavor. `versionName` and `versionCode` follow `VERSION.md` (0.1.7 is code 1007). CI builds a debug APK, which the Android Gradle Plugin signs with the debug keystore (`gradle assembleDebug` in `mobile/android`). `tools/ios-unsigned.sh` compiles `MithuLite.swift` into an unsigned `MithuLite.app` with the iOS SDK. That is not an App Store archive. Icons for both platforms are in `assets/android`, `assets/android-lite`, and `assets/ios`.
 
-The Rust side is verified headlessly: `cargo test -p mithu-ui -p mithu-mobile` covers the mobile frame's geometry, hit-testing, and the shell model, and `cargo run -p mithu-ui --example mobile_shots -- <dir>` renders the phone frame (toolbar, menu sheets, switcher, focused omnibox; light and dark) to PNGs. Building the APK or the iOS app still needs the Android SDK or Xcode, which are not in this tree's environment; the Kotlin and Swift shells above are written against the platform SDKs and are compiled by CI, not here. A release-signed APK (an upload keystore and `bundleRelease`) and an App Store archive remain release work, as does linking Servo into the `servo` flavor.
+The Rust side is verified headlessly: `cargo test -p mithu-ui -p mithu-mobile` covers the mobile frame's geometry, hit-testing, and the shell model, and `cargo run -p mithu-ui --example mobile_shots -- <dir>` renders the phone frame (toolbar, menu sheets, switcher, focused omnibox; light and dark) to PNGs. Building the APK or the iOS app still needs the Android SDK or Xcode, which are not in this tree's environment; the Kotlin and Swift shells above are written against the platform SDKs and are compiled by CI, not here. A release-signed APK (an upload keystore and `bundleRelease`) and an App Store archive remain release work.
 
-Desktop Linux, macOS, and Windows are what the GitHub releases ship.
+GitHub releases ship desktop Linux, macOS and Windows plus both Android APKs; the release workflow fails if the main APK does not contain `libservoshell.so`.
 
 ## Project structure
 
@@ -238,7 +238,7 @@ Desktop Linux, macOS, and Windows are what the GitHub releases ship.
 | `app/mithu` | Full desktop window |
 | `app/mithu-lite` | Lite desktop window, one OS web view per tab |
 | `mobile/android`, `mobile/ios` | Phone projects |
-| `third_party/servo` | Servo submodule. Not compiled into Lite or the phone apps |
+| `third_party/servo` | Servo submodule for the desktop build. Android links Servo's official AAR instead; Lite never links Servo |
 | `VERSION.md` | The only version to edit |
 | `assets/brand` | Logo, marks, icons, and the photographs |
 
@@ -246,7 +246,7 @@ Page text uses the Roboto files in `assets/fonts/roboto`. Frame icons are the Lu
 
 ## Releases
 
-The version is the first line of [VERSION.md](VERSION.md). Right now that line is `0.3.12`. That file is the only place to change it.
+The version is the first line of [VERSION.md](VERSION.md). Right now that line is `0.3.13`. That file is the only place to change it.
 
 `python3 tools/version.py sync` copies the line into `[workspace.package] version`, the workspace packages in `Cargo.lock`, the version badge at the top of this file, and, when those projects are in the tree, Android `versionName` / `versionCode` and iOS `CFBundleShortVersionString`, `CFBundleVersion`, `MARKETING_VERSION`, and `CURRENT_PROJECT_VERSION`. The numeric code is `major * 1000000 + minor * 1000 + patch` (0.1.7 is 1007). `python3 tools/version.py check` prints any files that still differ and exits 0. `python3 tools/version.py set 0.1.7` writes `VERSION.md` and syncs.
 
@@ -257,7 +257,7 @@ Pushing `main` publishes a GitHub Release only when that version is strictly gre
 1. Broader Servo page fidelity, including images and sites that need a media codec.
 2. Saving a file a site starts, in the Servo edition. Save page already writes into the downloads folder.
 3. Lite on Wayland.
-4. Phone builds in a release, and a Servo edition that is actually Servo on Android. The projects under `mobile/` are the start, not that build.
+4. Servo on iOS, and the Android Servo embedding gaps (find, zoom, downloads, permissions).
 5. Code signing for the desktop downloads.
 
 [docs/ROADMAP.md](docs/ROADMAP.md) is the older note from the in-tree engine. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the Servo shell.
