@@ -28,6 +28,7 @@ import java.io.File
 class MainActivity : AppCompatActivity() {
  private class Tab(val web:WebView,var title:String,val incognito:Boolean,var desktop:Boolean=false)
  private lateinit var address:EditText; private lateinit var tabsBtn:TextView
+ private lateinit var backBtn:ImageButton; private lateinit var fwdBtn:ImageButton; private lateinit var tabSlot:FrameLayout
  private lateinit var progress:ProgressBar; private lateinit var pages:FrameLayout
  private lateinit var assets:WebViewAssetLoader; private lateinit var root:LinearLayout
  private lateinit var findBar:LinearLayout; private lateinit var findInput:EditText; private lateinit var findCount:TextView
@@ -68,21 +69,47 @@ class MainActivity : AppCompatActivity() {
  }
  override fun onNewIntent(i:Intent){super.onNewIntent(i); i.dataString?.let{openTab(it,false)}}
  private fun btn(label:String,click:(View)->Unit)=TextView(this).apply{text=label;textSize=18f;gravity=Gravity.CENTER;setTextColor(fg());contentDescription=label;setOnClickListener(click)}
- private fun toolbar():View{val bar=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setPadding(dp(8),0,0,0);setBackgroundColor(bg())}
-  bar.addView(btn("⌂"){load(assetUrl("newtab.html"))},LinearLayout.LayoutParams(dp(44),dp(48)))
-  address=EditText(this).apply{hint="Search or type a web address";textSize=16f;isSingleLine=true;setTextColor(fg());setHintTextColor(if(dark)Color.GRAY else Color.DKGRAY)
+ private fun rippleBg():android.graphics.drawable.Drawable?{val tv=android.util.TypedValue()
+  theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless,tv,true)
+  return if(tv.resourceId!=0)ContextCompat.getDrawable(this,tv.resourceId) else null}
+ // 24dp vector icon button; tinted fg() so the in-app dark toggle applies
+ // (refresh() re-tints back/forward muted() when they cannot navigate).
+ private fun iconBtn(res:Int,desc:String,click:(View)->Unit)=ImageButton(this).apply{
+  setImageResource(res);contentDescription=desc;setColorFilter(fg());background=rippleBg()
+  scaleType=ImageView.ScaleType.CENTER;setOnClickListener(click)}
+ private fun toolbar():View{val bar=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setBackgroundColor(bg())}
+  bar.addView(iconBtn(R.drawable.ic_home,"Home"){load(assetUrl("newtab.html"))},LinearLayout.LayoutParams(dp(52),dp(48)))
+  val pillBox=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
+   background=GradientDrawable().apply{cornerRadius=dp(24).toFloat();setColor(pill())};setPadding(dp(14),0,dp(2),0)}
+  pillBox.addView(ImageView(this).apply{setImageResource(R.drawable.ic_search);setColorFilter(muted())
+   scaleType=ImageView.ScaleType.FIT_CENTER;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO},
+   LinearLayout.LayoutParams(dp(20),dp(20)))
+  address=EditText(this).apply{hint="Search or type a URL";textSize=16f;isSingleLine=true;setTextColor(fg());setHintTextColor(muted())
    imeOptions=EditorInfo.IME_ACTION_GO;inputType=android.text.InputType.TYPE_TEXT_VARIATION_URI
-   background=GradientDrawable().apply{cornerRadius=dp(24).toFloat();setColor(pill())};setPadding(dp(16),0,dp(16),0)
+   background=null;setPadding(dp(10),0,dp(4),0)
    setOnEditorActionListener{_,a,_ -> if(a==EditorInfo.IME_ACTION_GO){load(parse(text.toString()));true}else false}
    setOnFocusChangeListener{_,f->if(f)selectAll()}}
-  bar.addView(address,LinearLayout.LayoutParams(0,dp(48),1f))
-  bar.addView(btn("⋮"){showMenu(it)},LinearLayout.LayoutParams(dp(48),dp(48))); return bar}
- private fun bottomBar():View{val bar=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER;setBackgroundColor(bg())}
-  bar.addView(btn("‹"){tabs.getOrNull(current)?.web?.goBack()},LinearLayout.LayoutParams(0,dp(56),1f))
-  bar.addView(btn("›"){tabs.getOrNull(current)?.web?.goForward()},LinearLayout.LayoutParams(0,dp(56),1f))
-  bar.addView(btn("＋"){openTab(assetUrl("newtab.html"),false)},LinearLayout.LayoutParams(0,dp(56),1f))
-  tabsBtn=btn(""){showTabs()}; bar.addView(tabsBtn,LinearLayout.LayoutParams(0,dp(56),1f))
-  bar.addView(btn("⋮"){showMenu(it)},LinearLayout.LayoutParams(0,dp(56),1f)); return bar}
+  pillBox.addView(address,LinearLayout.LayoutParams(0,dp(48),1f))
+  pillBox.addView(iconBtn(R.drawable.ic_star,"Add bookmark"){bookmarkCurrent()},LinearLayout.LayoutParams(dp(44),dp(48)))
+  bar.addView(pillBox,LinearLayout.LayoutParams(0,dp(48),1f))
+  bar.addView(iconBtn(R.drawable.ic_more_vert,"Menu"){showMenu(it)},LinearLayout.LayoutParams(dp(48),dp(48))); return bar}
+ private fun bottomBar():View{val wrap=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(bg())}
+  wrap.addView(View(this).apply{setBackgroundColor(if(dark)Color.rgb(60,64,67) else Color.rgb(218,220,224))},
+   LinearLayout.LayoutParams(-1,dp(1)))
+  val bar=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER}
+  backBtn=iconBtn(R.drawable.ic_arrow_back,"Back"){tabs.getOrNull(current)?.web?.let{if(it.canGoBack())it.goBack()}}
+  bar.addView(backBtn,LinearLayout.LayoutParams(0,dp(55),1f))
+  fwdBtn=iconBtn(R.drawable.ic_arrow_forward,"Forward"){tabs.getOrNull(current)?.web?.let{if(it.canGoForward())it.goForward()}}
+  bar.addView(fwdBtn,LinearLayout.LayoutParams(0,dp(55),1f))
+  bar.addView(iconBtn(R.drawable.ic_add,"New tab"){openTab(assetUrl("newtab.html"),false)},LinearLayout.LayoutParams(0,dp(55),1f))
+  tabSlot=FrameLayout(this).apply{background=rippleBg();contentDescription="Tabs";isClickable=true;isFocusable=true
+   setOnClickListener{showTabs()}}
+  tabsBtn=TextView(this).apply{textSize=13f;typeface=Typeface.DEFAULT_BOLD;gravity=Gravity.CENTER;setTextColor(fg())
+   background=GradientDrawable().apply{cornerRadius=dp(6).toFloat();setColor(Color.TRANSPARENT);setStroke(dp(2),fg())}}
+  tabSlot.addView(tabsBtn,FrameLayout.LayoutParams(dp(22),dp(22),Gravity.CENTER))
+  bar.addView(tabSlot,LinearLayout.LayoutParams(0,dp(55),1f))
+  bar.addView(iconBtn(R.drawable.ic_more_vert,"Menu"){showMenu(it)},LinearLayout.LayoutParams(0,dp(55),1f))
+  wrap.addView(bar,LinearLayout.LayoutParams(-1,dp(55))); return wrap}
  private fun buildFindBar():LinearLayout{val bar=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setBackgroundColor(bg());visibility=View.GONE}
   findInput=EditText(this).apply{hint="Find in page";isSingleLine=true;setTextColor(fg());imeOptions=EditorInfo.IME_ACTION_SEARCH
    setOnEditorActionListener{_,_,_->doFind();true}
@@ -125,7 +152,9 @@ class MainActivity : AppCompatActivity() {
     if(u.startsWith("http")||u.contains("appassets"))return false
     return try{startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(u)));true}catch(e:Exception){true}}
    override fun onPageStarted(v:WebView,url:String,f:Bitmap?){val t=tabs.getOrNull(current)?:return; if(t.web!==v)return
-    address.setText(display(url))}
+    address.setText(display(url)); refresh()}
+   override fun doUpdateVisitedHistory(v:WebView,url:String,isReload:Boolean){
+    if(tabs.getOrNull(current)?.web===v)refresh()}
    override fun onPageFinished(v:WebView,url:String){val t=tabs.getOrNull(current)?:return; if(t.web!==v)return
     address.setText(display(url)); v.title?.takeIf{it.isNotBlank()}?.let{t.title=it;if(!t.incognito)addEntry("history",it,url)}; refresh()}
    override fun onReceivedSslError(v:WebView,h:SslErrorHandler,e:android.net.http.SslError){
@@ -160,7 +189,12 @@ class MainActivity : AppCompatActivity() {
   address.setText(display(tabs[i].web.url?:"")); refresh()}
  private fun closeTab(i:Int){if(i !in tabs.indices)return;val r=tabs.removeAt(i);pages.removeView(r.web);r.web.destroy()
   if(tabs.isEmpty())openTab(assetUrl("newtab.html"),false) else selectTab(minOf(i,tabs.lastIndex))}
- private fun refresh(){tabsBtn.text=tabs.size.toString()}
+ private fun refresh(){tabsBtn.text=tabs.size.toString();tabSlot.contentDescription="Tabs: ${tabs.size}"
+  val w=tabs.getOrNull(current)?.web
+  backBtn.isEnabled=w?.canGoBack()==true;backBtn.setColorFilter(if(backBtn.isEnabled)fg() else muted())
+  fwdBtn.isEnabled=w?.canGoForward()==true;fwdBtn.setColorFilter(if(fwdBtn.isEnabled)fg() else muted())}
+ private fun bookmarkCurrent(){val t=tabs.getOrNull(current)?:return
+  t.web.url?.let{u->addEntry("bookmarks",t.title,u);toast("Bookmarked")}}
  private fun load(u:String){tabs.getOrNull(current)?.web?.loadUrl(u)}
  private fun showTabs(){val labels=tabs.mapIndexed{i,t->(if(i==current)"● " else "")+(if(t.incognito)"Private · " else "")+t.title.ifBlank{t.web.url?:"New Tab"}}.toMutableList()
   labels.add("＋ New tab"); labels.add("＋ New private tab"); labels.add("✕ Close current tab")
@@ -195,7 +229,7 @@ class MainActivity : AppCompatActivity() {
   sheet("",items){id->when(id){
    0->openTab(assetUrl("newtab.html"),false);1->openTab(assetUrl("newtab.html"),true)
    2->showList("history","History");3->showDownloads();4->showList("bookmarks","Bookmarks")
-   5->{t?.web?.url?.let{u->addEntry("bookmarks",t.title,u);toast("Bookmarked")}}
+   5->bookmarkCurrent()
    6->share();7->{findBar.visibility=View.VISIBLE;findInput.requestFocus()}
    8->{t?.let{x->x.desktop=!x.desktop;applyDesktop(x)}}
    9->showZoom();10->{dark=!dark;prefs.edit().putBoolean("dark",dark).apply();recreate()}

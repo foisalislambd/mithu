@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 thread_local! {
-    /// When set, pages point at `logo.png`, `mark.png`, and `fonts/*.woff2`
+    /// When set, pages point at `mark.png` and `fonts/*.woff2`
     /// instead of embedding those bytes. The phone shells copy the files
     /// beside the HTML. Desktop pages stay self-contained.
     static FILE_ASSETS: Cell<bool> = const { Cell::new(false) };
@@ -998,14 +998,6 @@ fn mark_src() -> String {
     }
 }
 
-fn logo_src() -> String {
-    if file_assets() {
-        "logo.png".into()
-    } else {
-        crate::brand::logo_data_uri()
-    }
-}
-
 /// SVG for an internal page's own icon. The New Tab page has none.
 fn page_svg(title: &str) -> Option<&'static str> {
     use crate::icons::Kind;
@@ -1080,6 +1072,8 @@ fn shell(title: &str, prefs: &Prefs, version: &str, body: &str) -> String {
   --line: rgba(0, 0, 0, .06);
   --hairline: rgba(0, 0, 0, .14);
   --field: #f1f3f4;
+  --pill: #edf1f8;
+  --tile: #eef2f9;
   --accent: #0b57d0;
   --accent-ink: #fff;
   --side: #fff;
@@ -1102,6 +1096,8 @@ html[data-theme="dark"] {{
   --line: rgba(255, 255, 255, .08);
   --hairline: rgba(255, 255, 255, .12);
   --field: #3c4043;
+  --pill: #2c3138;
+  --tile: #2c3138;
   --accent: #8ab4f8;
   --accent-ink: #062e6f;
   --side: #1f1f1f;
@@ -1122,6 +1118,8 @@ html[data-theme="dark"] {{
     --line: rgba(255, 255, 255, .08);
     --hairline: rgba(255, 255, 255, .12);
     --field: #3c4043;
+  --pill: #2c3138;
+  --tile: #2c3138;
     --accent: #8ab4f8;
     --accent-ink: #062e6f;
     --side: #1f1f1f;
@@ -1210,19 +1208,41 @@ nav .sep {{ height:1px; margin:8px 16px; background:var(--line); }}
 .aboutbox .logo {{ margin-bottom:12px; }}
 .sub {{ color:var(--muted); font-size:13px; margin:4px 0 16px; }}
 .app.ntp .searchrow {{ display:none; }}
-.app.ntp main {{ max-width:none; min-height:100vh; display:flex; align-items:flex-start; justify-content:center; padding:8vh 24px 48px; }}
-.home {{ width:min(640px, 100%); }}
-.home .logo {{ width:min(196px, 56vw); margin:0 auto 28px; }}
+.app.ntp main {{ max-width:none; min-height:100vh; display:flex; align-items:flex-start; justify-content:center; padding:clamp(36px, 8vh, 72px) 16px 48px; }}
+.home {{ width:min(600px, 100%); }}
+.wordmark {{ display:flex; align-items:center; justify-content:center; gap:10px; margin:0 auto 28px; font-size:34px; font-weight:700; letter-spacing:-.5px; line-height:1; color:var(--ink); }}
+.wordmark img {{ width:40px; height:40px; border-radius:50%; }}
 .homeform {{ position:relative; }}
-.homeform input {{ width:100%; height:48px; border-radius:24px; border:1px solid var(--hairline); background:var(--card); box-shadow:var(--shadow); padding:0 20px 0 48px; font-size:16px; }}
-.homeform input:hover {{ box-shadow:0 1px 6px rgba(32, 33, 36, .16); }}
-.homeform input:focus {{ outline:none; border-color:transparent; box-shadow:var(--shadow), 0 0 0 2px var(--accent); }}
-.homeform svg {{ position:absolute; left:16px; top:14px; width:20px; height:20px; stroke:var(--muted); fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }}
-.shortcuts {{ display:flex; flex-wrap:wrap; justify-content:center; gap:6px; margin-top:32px; }}
-.shortcut {{ width:104px; position:relative; }}
-.shortcut a {{ display:flex; flex-direction:column; align-items:center; gap:8px; padding:12px 6px 10px; border-radius:12px; color:var(--ink); text-decoration:none; }}
-.shortcut a:hover {{ background:var(--hover); text-decoration:none; }}
-.shortcut .slabel {{ font-size:12px; line-height:1.3; max-width:96px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+.homeform input {{ width:100%; height:56px; border-radius:28px; border:0; background:var(--pill); box-shadow:none; padding:0 52px; font-size:16px; color:var(--ink); }}
+.homeform input::placeholder {{ color:var(--muted); opacity:1; }}
+.homeform input:focus {{ outline:none; box-shadow:0 0 0 2px var(--accent); }}
+.homeform > svg {{ position:absolute; left:18px; top:18px; width:20px; height:20px; stroke:var(--muted); fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; pointer-events:none; }}
+.homeform .go {{ position:absolute; right:8px; top:8px; width:40px; height:40px; border:0; border-radius:50%; background:transparent; cursor:pointer; display:grid; place-items:center; padding:0; }}
+.homeform .go svg {{ width:22px; height:22px; stroke:var(--accent); fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }}
+.homeform .go:hover {{ background:var(--tile); }}
+.shortcuts {{ display:grid; grid-template-columns:repeat(4, 1fr); gap:22px 8px; margin-top:30px; }}
+.shortcut {{ position:relative; min-width:0; }}
+.shortcut a {{ display:flex; flex-direction:column; align-items:center; gap:8px; padding:0 2px; color:var(--ink); text-decoration:none; }}
+.shortcut a:hover {{ text-decoration:none; }}
+.shortcut a:hover .fav.nt {{ background:var(--hover); }}
+.shortcut .slabel {{ font-size:13px; line-height:1.3; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+.fav.nt {{ width:56px; height:56px; border-radius:50%; background:var(--tile); font-size:20px; font-weight:600; }}
+.fav.nt svg {{ width:26px; height:26px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }}
+.addshortcut {{ display:block; margin:16px auto 0; border:0; background:transparent; color:var(--muted); font-size:13px; cursor:pointer; padding:4px 10px; }}
+.addshortcut:hover {{ color:var(--accent); }}
+.continue {{ margin-top:26px; }}
+.continue .chead {{ display:flex; align-items:baseline; justify-content:space-between; gap:16px; margin:0 0 14px; }}
+.continue h2 {{ font-size:20px; font-weight:700; margin:0; }}
+.continue .alltabs {{ font-size:15px; font-weight:600; color:var(--accent); white-space:nowrap; }}
+.continue .alltabs:hover {{ text-decoration:underline; }}
+.contcard {{ display:flex; align-items:center; gap:14px; border:1px solid var(--hairline); border-radius:16px; padding:14px 16px; margin:0 0 10px; color:var(--ink); background:var(--card); }}
+.contcard:hover {{ text-decoration:none; background:var(--tile); }}
+.contcard .fav.nt {{ width:44px; height:44px; border-radius:12px; flex:none; font-size:17px; }}
+.contcard .fav.nt svg {{ width:22px; height:22px; }}
+.contcard .cmain {{ flex:1; min-width:0; }}
+.contcard .ctitle {{ display:block; font-size:16px; font-weight:700; line-height:1.3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+.contcard .curl {{ display:block; font-size:14px; color:var(--muted); line-height:1.35; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+.contcard .cext {{ flex:none; width:18px; height:18px; stroke:var(--accent); fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }}
 .shortcut .x {{ position:absolute; top:2px; right:6px; width:22px; height:22px; border:0; border-radius:50%; background:transparent; color:var(--muted); cursor:pointer; opacity:0; }}
 .shortcut:hover .x, .shortcut .x:focus {{ opacity:1; background:var(--card); }}
 .shortcut.add button {{ width:100%; border:0; background:transparent; color:var(--ink); cursor:pointer; display:flex; flex-direction:column; align-items:center; gap:8px; padding:12px 6px 10px; border-radius:12px; }}
@@ -1293,7 +1313,7 @@ function toggleEditor(id) {{
         icon = page_icon(title),
         mark = mark_src(),
         layout = match title {
-            // Chrome's New Tab page has no page header, only the logo and search.
+            // The New Tab page has no page header, only the wordmark and search.
             "New Tab" => "solo ntp",
             "Downloads" | "Tasks" => "solo",
             _ => "",
@@ -2081,6 +2101,20 @@ fn favicon_html(url: &str) -> String {
     )
 }
 
+/// The eight shortcuts the design ships with. They fill whatever room
+/// the user's own shortcuts and history suggestions leave, so a fresh
+/// profile shows the design grid instead of a lone Add tile.
+const DEFAULT_SHORTCUTS: [(&str, &str); 8] = [
+    ("YouTube", "https://www.youtube.com"),
+    ("GitHub", "https://github.com"),
+    ("Gmail", "https://mail.google.com"),
+    ("Drive", "https://drive.google.com"),
+    ("Spotify", "https://open.spotify.com"),
+    ("Figma", "https://www.figma.com"),
+    ("Maps", "https://maps.google.com"),
+    ("Wikipedia", "https://www.wikipedia.org"),
+];
+
 fn newtab_tiles(prefs: &Prefs) -> String {
     let mut html = String::new();
     let mut shown: Vec<String> = Vec::new();
@@ -2090,12 +2124,67 @@ fn newtab_tiles(prefs: &Prefs) -> String {
     }
     let room = 8usize.saturating_sub(shown.len());
     for (title, url) in suggested_shortcuts(prefs, &shown, room) {
+        shown.push(url.clone());
         html.push_str(&shortcut_tile(&title, &url, false));
     }
-    html.push_str(
-        "<div class=\"shortcut add\"><button type=\"button\" onclick=\"toggleEditor('shortcut-form')\"><span class=\"fav add\">+</span><span class=\"slabel\">Add</span></button></div>",
-    );
+    for (title, url) in DEFAULT_SHORTCUTS {
+        if shown.len() >= 8 {
+            break;
+        }
+        if prefs.hidden_shortcuts.iter().any(|hidden| hidden == url)
+            || shown.iter().any(|done| done == url || host_of(done) == host_of(url))
+        {
+            continue;
+        }
+        shown.push(url.to_string());
+        html.push_str(&shortcut_tile(title, url, false));
+    }
     html
+}
+
+/// Coloured line icon for a known site, in the design's palette.
+/// `None` for anything else, which falls back to a letter.
+fn site_icon(url: &str) -> Option<(&'static str, &'static str)> {
+    let host = host_of(url).to_ascii_lowercase();
+    let has = |needle: &str| host == needle || host.ends_with(&format!(".{needle}"));
+    Some(if has("youtube.com") || has("youtu.be") {
+        ("#c5221f", "<path d=\"M7.5 4.8v14.4L19 12z\"/>")
+    } else if has("github.com") {
+        ("var(--ink)", "<path d=\"m8 7-5 5 5 5M16 7l5 5-5 5M13.5 4l-3 16\"/>")
+    } else if has("mail.google.com") || has("gmail.com") {
+        ("#c5221f", "<rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"m3.5 7 8.5 6 8.5-6\"/>")
+    } else if has("drive.google.com") {
+        ("#b06000", "<path d=\"M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z\"/>")
+    } else if has("spotify.com") {
+        ("#0f766e", "<path d=\"M9 18V5l10-2v13\"/><circle cx=\"6.5\" cy=\"18\" r=\"2.5\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"16.5\" cy=\"16\" r=\"2.5\" fill=\"currentColor\" stroke=\"none\"/>")
+    } else if has("figma.com") {
+        ("#7b1fa2", "<path d=\"M12 3l5 7-5 11L7 10z\"/><circle cx=\"12\" cy=\"12\" r=\"1.6\"/>")
+    } else if has("maps.google.com") || has("maps.apple.com") {
+        ("#0e7490", "<path d=\"M12 21s-7-5.6-7-11a7 7 0 0 1 14 0c0 5.4-7 11-7 11z\"/><circle cx=\"12\" cy=\"10\" r=\"2.6\"/>")
+    } else if has("wikipedia.org") {
+        ("#1a56db", "<circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z\"/>")
+    } else {
+        return None;
+    })
+}
+
+/// New-tab tile face: the site's line icon, or its letter, on the pale
+/// circle. No remote favicon fetch, so the grid paints offline.
+fn nt_icon(url: &str) -> String {
+    if let Some((color, paths)) = site_icon(url) {
+        return format!(
+            "<span class=\"fav nt\" style=\"color:{color}\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\">{paths}</svg></span>"
+        );
+    }
+    let host = host_of(url);
+    let letter = host
+        .chars()
+        .find(|ch| ch.is_ascii_alphanumeric())
+        .map(|ch| ch.to_ascii_uppercase())
+        .unwrap_or('M');
+    let palette = ["#146c94", "#c47b0a", "#1f6b4a", "#8a3d2f", "#3d4f8a", "#0e7490"];
+    let index = host.bytes().fold(0usize, |acc, byte| acc.wrapping_add(byte as usize)) % palette.len();
+    format!("<span class=\"fav nt\" style=\"color:{}\"><b>{letter}</b></span>", palette[index])
 }
 
 fn shortcut_tile(title: &str, url: &str, stored: bool) -> String {
@@ -2103,7 +2192,7 @@ fn shortcut_tile(title: &str, url: &str, stored: bool) -> String {
     format!(
         "<div class=\"shortcut\"><a href=\"{url}\">{fav}<span class=\"slabel\">{title}</span></a><button class=\"x\" type=\"button\" aria-label=\"Remove {title}\" onclick=\"go('{op}', {{value:'{js_url}'}}, 'mithu://newtab')\">×</button></div>",
         url = esc(url),
-        fav = favicon_html(url),
+        fav = nt_icon(url),
         title = esc(title),
         js_url = js(url),
     )
@@ -2136,17 +2225,59 @@ fn suggested_shortcuts(prefs: &Prefs, skip: &[String], limit: usize) -> Vec<(Str
     rows.into_iter().take(limit).map(|(url, title, _, _)| (title, url)).collect()
 }
 
+/// "Continue browsing": the two most recent distinct pages, as cards.
+/// Hidden entirely when there is no history to continue from.
+fn continue_browsing(prefs: &Prefs) -> String {
+    let mut seen: Vec<String> = Vec::new();
+    let mut cards = String::new();
+    for visit in prefs.history.iter().rev() {
+        if seen.len() >= 2 {
+            break;
+        }
+        if !(visit.url.starts_with("http://") || visit.url.starts_with("https://"))
+            || seen.iter().any(|url| url == &visit.url)
+        {
+            continue;
+        }
+        seen.push(visit.url.clone());
+        let title = if visit.title.is_empty() || visit.title == visit.url {
+            host_of(&visit.url)
+        } else {
+            visit.title.clone()
+        };
+        let shown_url = visit
+            .url
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_end_matches('/');
+        cards.push_str(&format!(
+            "<a class=\"contcard\" href=\"{url}\">{fav}<span class=\"cmain\"><span class=\"ctitle\">{title}</span><span class=\"curl\">{shown}</span></span><svg class=\"cext\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M7 17 17 7M9 7h8v8\"/></svg></a>",
+            url = esc(&visit.url),
+            fav = nt_icon(&visit.url),
+            title = esc(&title),
+            shown = esc(shown_url),
+        ));
+    }
+    if cards.is_empty() {
+        return String::new();
+    }
+    format!(
+        "<div class=\"continue\"><div class=\"chead\"><h2>Continue browsing</h2><a class=\"alltabs\" href=\"mithu://history\">All tabs</a></div>{cards}</div>"
+    )
+}
+
 fn newtab_body(prefs: &Prefs) -> String {
     let template = engine_template(&prefs.search);
-    let placeholder = format!("Search with {} or type a URL", engine_label(prefs));
+    let placeholder = "Search or type a URL";
     let icon = crate::icons::Kind::Search.svg();
     let mut html = format!(
-        "<div class=\"home\"><img class=\"logo\" src=\"{logo}\" alt=\"Mithu\"><form class=\"homeform\" id=\"homeform\" role=\"search\" data-template=\"{template}\">{icon}<input id=\"qbox\" type=\"search\" placeholder=\"{placeholder}\" aria-label=\"{placeholder}\" autocomplete=\"off\" spellcheck=\"false\"></form><div class=\"shortcuts\">{tiles}</div><div class=\"editor hidden\" id=\"shortcut-form\" style=\"border-top:0;margin-top:16px\"><input class=\"text\" id=\"shortcut-url\" placeholder=\"URL\" aria-label=\"Shortcut URL\"><input class=\"text\" id=\"shortcut-name\" placeholder=\"Name\" aria-label=\"Shortcut name\"><button class=\"btn\" onclick=\"go('shortcut-add', {{value: document.getElementById('shortcut-url').value, title: document.getElementById('shortcut-name').value}}, 'mithu://newtab')\">Add</button><button class=\"btn quiet\" onclick=\"toggleEditor('shortcut-form')\">Cancel</button></div></div>",
-        logo = logo_src(),
+        "<div class=\"home\"><div class=\"wordmark\"><img src=\"{mark}\" alt=\"\"><span>Mithu</span></div><form class=\"homeform\" id=\"homeform\" role=\"search\" data-template=\"{template}\">{icon}<input id=\"qbox\" type=\"search\" placeholder=\"{placeholder}\" aria-label=\"{placeholder}\" autocomplete=\"off\" spellcheck=\"false\"><button class=\"go\" type=\"submit\" aria-label=\"Search\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 12h15M13 6l6 6-6 6\"/></svg></button></form><div class=\"shortcuts\">{tiles}</div><button class=\"addshortcut\" type=\"button\" onclick=\"toggleEditor('shortcut-form')\">Add shortcut</button><div class=\"editor hidden\" id=\"shortcut-form\" style=\"border-top:0;margin-top:8px\"><input class=\"text\" id=\"shortcut-url\" placeholder=\"URL\" aria-label=\"Shortcut URL\"><input class=\"text\" id=\"shortcut-name\" placeholder=\"Name\" aria-label=\"Shortcut name\"><button class=\"btn\" onclick=\"go('shortcut-add', {{value: document.getElementById('shortcut-url').value, title: document.getElementById('shortcut-name').value}}, 'mithu://newtab')\">Add</button><button class=\"btn quiet\" onclick=\"toggleEditor('shortcut-form')\">Cancel</button></div>{continue}</div>",
+        mark = mark_src(),
         template = esc(&template),
         icon = icon,
-        placeholder = esc(&placeholder),
+        placeholder = placeholder,
         tiles = newtab_tiles(prefs),
+        continue = continue_browsing(prefs),
     );
     html.push_str(
         r#"<script>
@@ -2623,8 +2754,8 @@ mod tests {
         assert!(favicon_rgba("New Tab").is_none());
         let home = open("mithu://newtab", &stored, "0.1.6").unwrap();
         assert!(home.html.contains("id=\"homeform\""));
-        assert!(home.html.contains("Search with"));
-        assert!(!strip_data_uris(&home.html).to_ascii_lowercase().contains("google"));
+        assert!(home.html.contains("placeholder=\"Search or type a URL\""));
+        assert!(home.html.contains("wordmark"));
         command("mithu://do?op=shortcut-add&value=example.com/notes&title=Notes&back=mithu://newtab", &mut stored).unwrap();
         assert_eq!(stored.shortcuts.len(), 1);
         assert!(stored.shortcuts[0].url.starts_with("https://"));
@@ -2837,22 +2968,33 @@ mod tests {
     }
 
     #[test]
-    fn newtab_empty_state_has_no_fabricated_tiles() {
+    fn newtab_empty_state_shows_design_defaults() {
         let prefs = Prefs::default();
         let doc = open("mithu://newtab", &prefs, "0.3.0").unwrap();
         assert!(doc.html.contains("id=\"homeform\""));
-        // Only the Add tile and its editor: no stored tiles, no
-        // suggested tiles, nothing invented to fill the grid.
-        assert!(doc.html.contains("shortcut add"));
-        assert!(!doc.html.contains("shortcut-del"));
-        assert!(!doc.html.contains("shortcut-hide"));
-        // With real history, the most-visited suggestion appears with
-        // the hide op (it is not a stored shortcut).
+        assert!(doc.html.contains("placeholder=\"Search or type a URL\""));
+        // The design grid: eight default shortcuts, no Add tile, and
+        // no Continue browsing section without history.
+        for title in ["YouTube", "GitHub", "Gmail", "Drive", "Spotify", "Figma", "Maps", "Wikipedia"] {
+            assert!(doc.html.contains(title), "{title}");
+        }
+        assert!(!doc.html.contains("shortcut add"));
+        assert!(doc.html.contains("Add shortcut"));
+        assert!(!doc.html.contains("Continue browsing"));
+        // Defaults are hideable, and a hidden default stays gone.
+        let mut prefs = Prefs::default();
+        prefs.hidden_shortcuts.push("https://www.youtube.com".into());
+        let doc = open("mithu://newtab", &prefs, "0.3.0").unwrap();
+        assert!(!doc.html.contains("youtube.com"));
+        // With real history, the suggestion leads the grid and the
+        // Continue browsing card appears.
         let mut prefs = Prefs::default();
         prefs.remember("https://example.com/a", "A");
         let doc = open("mithu://newtab", &prefs, "0.3.0").unwrap();
         assert!(doc.html.contains("shortcut-hide"));
         assert!(doc.html.contains("example.com/a"));
+        assert!(doc.html.contains("Continue browsing"));
+        assert!(doc.html.contains("mithu://history"));
     }
 
     #[test]
