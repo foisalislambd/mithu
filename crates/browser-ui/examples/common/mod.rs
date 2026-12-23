@@ -193,6 +193,9 @@ pub unsafe fn paint(c: Ptr, f: &Frame) {
                 }
             }
             Draw::Landscape(r, d) => scene(c, *r, *d),
+            // Reference backend: no PNG stream decode; the shipped
+            // host painter draws the bundled icon.
+            Draw::Image(_, _) => {}
             Draw::Surface(_, r) => {
                 color(c, 0xf2f6fc);
                 rect(c, *r);

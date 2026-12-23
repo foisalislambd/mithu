@@ -63,6 +63,14 @@ pub fn logo_data_uri() -> String {
     data_uri(include_bytes!("../../../assets/brand/png/logo-512.png"))
 }
 
+pub fn png_data_uri(png: &[u8]) -> String {
+    data_uri(png)
+}
+
+pub fn raster(bytes: &[u8]) -> Raster {
+    decode(bytes)
+}
+
 fn data_uri(png: &[u8]) -> String {
     const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::from("data:image/png;base64,");

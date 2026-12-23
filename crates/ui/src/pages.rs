@@ -1228,7 +1228,7 @@ nav .sep {{ height:1px; margin:8px 16px; background:var(--line); }}
 .shortcut .slabel {{ font-size:13px; line-height:1.3; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
 .fav.nt {{ width:56px; height:56px; border-radius:50%; background:var(--tile); font-size:20px; font-weight:600; }}
 .fav.nt svg {{ width:26px; height:26px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }}
-.fav.nt.brand svg {{ width:34px; height:34px; fill:none; stroke:none; }}
+.fav.nt.brand img {{ position:static; width:34px; height:34px; object-fit:contain; background:transparent; border-radius:0; }}
 .addshortcut {{ display:block; margin:16px auto 0; border:0; background:transparent; color:var(--muted); font-size:13px; cursor:pointer; padding:4px 10px; }}
 .addshortcut:hover {{ color:var(--accent); }}
 .continue {{ margin-top:26px; }}
@@ -1240,7 +1240,7 @@ nav .sep {{ height:1px; margin:8px 16px; background:var(--line); }}
 .contcard:hover {{ text-decoration:none; background:var(--tile); }}
 .contcard .fav.nt {{ width:44px; height:44px; border-radius:12px; flex:none; font-size:17px; }}
 .contcard .fav.nt svg {{ width:22px; height:22px; }}
-.contcard .fav.nt.brand svg {{ width:27px; height:27px; }}
+.contcard .fav.nt.brand img {{ width:27px; height:27px; }}
 .contcard .cmain {{ flex:1; min-width:0; }}
 .contcard .ctitle {{ display:block; font-size:16px; font-weight:700; line-height:1.3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
 .contcard .curl {{ display:block; font-size:14px; color:var(--muted); line-height:1.35; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
@@ -2144,40 +2144,44 @@ fn newtab_tiles(prefs: &Prefs) -> String {
     html
 }
 
-/// Original brand mark for a known site, drawn in code as inline SVG
-/// (nominative use on its own shortcut tile, like a browser favicon).
-/// `None` for anything else, which falls back to a letter. No remote
-/// favicon fetch, so the grid paints offline.
-fn site_icon(url: &str) -> Option<(&'static str, &'static str)> {
+/// Original icon for a known site: the site's own icon file,
+/// downloaded from its official domain and bundled in
+/// `assets/shortcuts/` (nominative use on its own shortcut tile,
+/// like a browser favicon). `None` for anything else, which falls
+/// back to a letter. No remote favicon fetch, so the grid paints
+/// offline.
+fn site_icon(url: &str) -> Option<(&'static str, &'static [u8])> {
     let host = host_of(url).to_ascii_lowercase();
     let has = |needle: &str| host == needle || host.ends_with(&format!(".{needle}"));
     Some(if has("youtube.com") || has("youtu.be") {
-        ("youtube", "<rect x=\"5\" y=\"11\" width=\"38\" height=\"26\" rx=\"7\" fill=\"#ff0000\"/><path d=\"M20 17.5v13l11-6.5z\" fill=\"#fff\"/>")
+        ("youtube", include_bytes!("../../../assets/shortcuts/youtube.png"))
     } else if has("github.com") {
-        ("github", "<circle cx=\"24\" cy=\"24\" r=\"18\" fill=\"#181717\"/><path d=\"M15.5 19.5 14 11l7 4.2a13 13 0 0 1 6 0L34 11l-1.5 8.5A10.5 10.5 0 0 1 35 27c0 4-3.4 6.2-7 6.8V38c0 .8-.6 1.4-1.4 1.4h-5.2c-.8 0-1.4-.6-1.4-1.4v-4.2c-3.6-.6-7-2.8-7-6.8a10.5 10.5 0 0 1 2.5-7.5z\" fill=\"#fff\"/><circle cx=\"19.5\" cy=\"25\" r=\"1.7\" fill=\"#181717\"/><circle cx=\"28.5\" cy=\"25\" r=\"1.7\" fill=\"#181717\"/>")
+        ("github", include_bytes!("../../../assets/shortcuts/github.png"))
     } else if has("mail.google.com") || has("gmail.com") {
-        ("gmail", "<path d=\"M7 13h6v23H7z\" fill=\"#4285f4\"/><path d=\"M35 13h6v10h-6z\" fill=\"#fbbc04\"/><path d=\"M35 23h6v13h-6z\" fill=\"#34a853\"/><path d=\"M7 12l17 12L41 12v6L24 30 7 18z\" fill=\"#ea4335\"/>")
+        ("gmail", include_bytes!("../../../assets/shortcuts/gmail.png"))
     } else if has("drive.google.com") {
-        ("drive", "<path d=\"M17 7 7 26l6 11L23 18z\" fill=\"#34a853\"/><path d=\"M31 7l10 19-6 11L25 18z\" fill=\"#fbbc04\"/><path d=\"M13 37h22l6-11H19z\" fill=\"#4285f4\"/>")
+        ("drive", include_bytes!("../../../assets/shortcuts/drive.png"))
     } else if has("spotify.com") {
-        ("spotify", "<circle cx=\"24\" cy=\"24\" r=\"18\" fill=\"#1db954\"/><path d=\"M14.5 18.5c6.3-1.9 13-1.4 18.5 1.4M15.8 24c5.2-1.5 10.7-1.1 15.2 1.2M16.9 29.3c4.3-1.2 8.8-.9 12.5 1\" fill=\"none\" stroke=\"#191414\" stroke-width=\"3.4\" stroke-linecap=\"round\"/>")
+        ("spotify", include_bytes!("../../../assets/shortcuts/spotify.png"))
     } else if has("figma.com") {
-        ("figma", "<path d=\"M24 6h-2.5a5.5 5.5 0 1 0 0 11H24z\" fill=\"#f24e1e\"/><path d=\"M24 6h2.5a5.5 5.5 0 1 1 0 11H24z\" fill=\"#ff7262\"/><path d=\"M24 17h-2.5a5.5 5.5 0 1 0 0 11H24z\" fill=\"#a259ff\"/><circle cx=\"29.5\" cy=\"22.5\" r=\"5.5\" fill=\"#1abcfe\"/><path d=\"M18.5 28a5.5 5.5 0 1 0 5.5 5.5V28z\" fill=\"#0fa958\"/>")
+        ("figma", include_bytes!("../../../assets/shortcuts/figma.png"))
     } else if has("maps.google.com") || has("maps.apple.com") {
-        ("maps", "<path d=\"M24 43S10 30.5 10 19.5a14 14 0 1 1 28 0C38 30.5 24 43 24 43z\" fill=\"#ea4335\"/><path d=\"M10.6 24.5A14 14 0 0 0 17 36.6l5-8.6z\" fill=\"#fbbc04\"/><path d=\"M37.4 24.5A14 14 0 0 1 31 36.6l-5-8.6z\" fill=\"#34a853\"/><circle cx=\"24\" cy=\"19.5\" r=\"7\" fill=\"#fff\"/><circle cx=\"24\" cy=\"19.5\" r=\"3.6\" fill=\"#4285f4\"/>")
+        ("maps", include_bytes!("../../../assets/shortcuts/maps.png"))
     } else if has("wikipedia.org") {
-        ("wikipedia", "<circle cx=\"24\" cy=\"24\" r=\"18\" fill=\"#fff\" stroke=\"#a2a9b1\" stroke-width=\"1.6\"/><text x=\"24\" y=\"33\" text-anchor=\"middle\" font-family=\"Georgia, 'Times New Roman', serif\" font-size=\"25\" font-weight=\"700\" fill=\"#000\">W</text>")
+        ("wikipedia", include_bytes!("../../../assets/shortcuts/wikipedia.png"))
     } else {
         return None;
     })
 }
 
-/// New-tab tile face: the site's original brand mark, or its letter, on
-/// the pale circle. No remote favicon fetch, so the grid paints offline.
+/// New-tab tile face: the site's downloaded original icon, or its
+/// letter, on the pale circle. No remote favicon fetch, so the grid
+/// paints offline.
 fn nt_icon(url: &str) -> String {
-    if let Some((name, mark)) = site_icon(url) {
+    if let Some((name, png)) = site_icon(url) {
         return format!(
-            "<span class=\"fav nt brand\" data-icon=\"{name}\"><svg viewBox=\"0 0 48 48\" aria-hidden=\"true\">{mark}</svg></span>"
+            "<span class=\"fav nt brand\" data-icon=\"{name}\"><img alt=\"\" src=\"{}\"></span>",
+            crate::brand::png_data_uri(png)
         );
     }
     let host = host_of(url);
@@ -2983,10 +2987,11 @@ mod tests {
             assert!(doc.html.contains(title), "{title}");
         }
         assert!(!doc.html.contains("shortcut add"));
-        // Default shortcuts carry their original brand marks, offline.
+        // Default shortcuts carry their downloaded original icons, offline.
         for name in ["youtube", "github", "gmail", "drive", "spotify", "figma", "maps", "wikipedia"] {
             assert!(doc.html.contains(&format!("data-icon=\"{name}\"")), "{name}");
         }
+        assert!(doc.html.matches("data:image/png;base64,").count() >= 8);
         assert!(doc.html.contains("Add shortcut"));
         assert!(!doc.html.contains("Continue browsing"));
         // Defaults are hideable, and a hidden default stays gone.

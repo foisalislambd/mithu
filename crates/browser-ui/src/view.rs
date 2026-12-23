@@ -22,6 +22,7 @@ pub enum Draw {
     Text(Rect, String, f32, Color, bool, bool), // size, color, bold, centered
     Path(Vec<(f32, f32)>, Color, f32),          // 0 width for filled polygon
     Landscape(Rect, bool),                      // cacheable background, dark mode
+    Image(Rect, &'static [u8]),                 // bundled PNG icon bytes
     Surface(Id, Rect),
 }
 #[derive(Debug, Default)]
@@ -215,6 +216,7 @@ impl Ui {
                     Draw::Box(r, ..)
                     | Draw::Text(r, ..)
                     | Draw::Surface(_, r)
+                    | Draw::Image(r, _)
                     | Draw::Landscape(r, _) => r.1 += top,
                     Draw::Path(pts, ..) => {
                         for pt in pts {
