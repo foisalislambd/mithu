@@ -2179,9 +2179,15 @@ fn site_icon(url: &str) -> Option<(&'static str, &'static [u8])> {
 /// paints offline.
 fn nt_icon(url: &str) -> String {
     if let Some((name, png)) = site_icon(url) {
-        return format!(
-            "<span class=\"fav nt brand\" data-icon=\"{name}\"><img alt=\"\" src=\"{}\"></span>",
+        // Phone bundles carry the icon files beside the HTML; the
+        // bundle guard rejects embedded base64 assets.
+        let src = if file_assets() {
+            format!("shortcuts/{name}.png")
+        } else {
             crate::brand::png_data_uri(png)
+        };
+        return format!(
+            "<span class=\"fav nt brand\" data-icon=\"{name}\"><img alt=\"\" src=\"{src}\"></span>"
         );
     }
     let host = host_of(url);

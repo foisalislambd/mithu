@@ -116,6 +116,17 @@ pub fn install_assets(dir: &Path, edition: Edition, version: &str) -> std::io::R
             dir.join("fonts").join(name),
         )?;
     }
+    // Default-shortcut original icons, referenced as
+    // `shortcuts/<name>.png` by the new-tab page in file-asset mode.
+    fs::create_dir_all(dir.join("shortcuts"))?;
+    for name in [
+        "youtube", "github", "gmail", "drive", "spotify", "figma", "maps", "wikipedia",
+    ] {
+        fs::copy(
+            root.join(format!("assets/shortcuts/{name}.png")),
+            dir.join(format!("shortcuts/{name}.png")),
+        )?;
+    }
     Ok(())
 }
 
@@ -148,6 +159,8 @@ mod tests {
             assert!(!html.contains("base64,"));
             assert!(dir.join("logo.png").is_file());
             assert!(dir.join("fonts/roboto-bold.woff2").is_file());
+            assert!(html.contains("shortcuts/youtube.png"));
+            assert!(dir.join("shortcuts/youtube.png").is_file());
             for (_, name) in BUNDLE_PAGES {
                 assert!(dir.join(name).is_file(), "{name}");
             }
