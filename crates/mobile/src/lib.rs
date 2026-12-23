@@ -144,7 +144,7 @@ mod tests {
             install_assets(&dir, Edition::Lite, "0.1.7").expect("assets");
             let html = std::fs::read_to_string(dir.join("newtab.html")).expect("html");
             assert!(html.contains("fonts/roboto-regular.woff2"));
-            assert!(html.contains("logo.png"));
+            assert!(html.contains("mark.png"));
             assert!(!html.contains("base64,"));
             assert!(dir.join("logo.png").is_file());
             assert!(dir.join("fonts/roboto-bold.woff2").is_file());
