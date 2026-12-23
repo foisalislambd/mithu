@@ -2577,14 +2577,16 @@ impl App {
         };
         self.ui.sync_tabs(tabs, active);
         {
-            let model = self.model();
-            if model.omnibox_focused {
+            let (focused, omnibox) = {
+                let model = self.model();
+                (model.omnibox_focused, model.omnibox.clone())
+            };
+            if focused {
                 if self.ui.editing().is_none() {
                     self.ui.dispatch(mithu_ui::browser_ui::Action::Address);
                 }
-                if self.ui.editing() != Some(model.omnibox.as_str()) {
-                    let text = model.omnibox.clone();
-                    self.ui.replace(&text);
+                if self.ui.editing() != Some(omnibox.as_str()) {
+                    self.ui.replace(&omnibox);
                 }
             }
         }
@@ -2606,12 +2608,14 @@ impl App {
             match cmd {
                 Command::Create(_) => self.open_tab("about:newtab", true),
                 Command::Close(id) => {
-                    if let Some(i) = self.model().tabs.iter().position(|t| t.id == id) {
+                    let index = self.model().tabs.iter().position(|t| t.id == id);
+                    if let Some(i) = index {
                         self.close_index(i);
                     }
                 }
                 Command::Activate(id) => {
-                    if let Some(i) = self.model().tabs.iter().position(|t| t.id == id) {
+                    let index = self.model().tabs.iter().position(|t| t.id == id);
+                    if let Some(i) = index {
                         self.select_tab(i);
                     }
                 }

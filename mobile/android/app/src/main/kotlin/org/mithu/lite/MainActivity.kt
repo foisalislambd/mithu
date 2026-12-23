@@ -166,21 +166,11 @@ class MainActivity : AppCompatActivity() {
   labels.add("＋ New tab"); labels.add("＋ New private tab"); labels.add("✕ Close current tab")
   sheet("Tabs",labels){w->when(w){tabs.size->openTab(assetUrl("newtab.html"),false)
    tabs.size+1->openTab(assetUrl("newtab.html"),true);tabs.size+2->closeTab(current);else->selectTab(w)}}}
-  AlertDialog.Builder(this).setTitle("Tabs").setItems(labels){_,w->selectTab(w)}
-   .setPositiveButton("New tab"){_,_->openTab(assetUrl("newtab.html"),false)}
-   .setNeutralButton("New incognito"){_,_->openTab(assetUrl("newtab.html"),true)}
-   .setNegativeButton("Close current"){_,_->closeTab(current)}.show()}
  private fun showList(key:String,title:String){val a=list(key);val items=(a.length()-1 downTo 0).map{a.optJSONObject(it)}
   if(items.isEmpty()){toast("No $title yet");return}
-  val labels=items.map{(it?.optString("title")?:"")+"
-"+(it?.optString("url")?:"")}.toMutableList(); labels.add("Clear all")
+  val labels=items.map{(it?.optString("title")?:"")+"\n"+(it?.optString("url")?:"")}.toMutableList(); labels.add("Clear all")
   sheet(title,labels){w->if(w==items.size){saveList(key,JSONArray());toast("$title cleared")}
    else items[w]?.optString("url")?.let{load(it)}}}
-  if(items.isEmpty()){toast("No $title yet");return}
-  AlertDialog.Builder(this).setTitle(title).setItems(items.map{it?.optString("title")+"\n"+it?.optString("url")}.toTypedArray()){_,w->
-   items[w]?.optString("url")?.let{load(it)}}
-   .setNeutralButton("Clear all"){_,_->saveList(key,JSONArray());toast("$title cleared")}
-   .setNegativeButton("Close",null).show()}
 
  // v0.5 sheet: rounded card anchored to the bottom, 52dp rows.
  private fun sheet(title:String,items:List<String>,pick:(Int)->Unit){
@@ -215,8 +205,6 @@ class MainActivity : AppCompatActivity() {
    putExtra(Intent.EXTRA_SUBJECT,tabs[current].title)},"Share"))}
  private fun showZoom(){val opts=arrayOf(50,75,90,100,110,125,150,200)
   sheet("Text zoom",opts.map{"$it%"}){w->zoom=opts[w];prefs.edit().putInt("zoom",zoom).apply();tabs.forEach{it.web.settings.textZoom=zoom}}}
-  AlertDialog.Builder(this).setTitle("Text zoom").setItems(opts.map{"$it%"}.toTypedArray()){_,w->
-   zoom=opts[w];prefs.edit().putInt("zoom",zoom).apply();tabs.forEach{it.web.settings.textZoom=zoom}}.show()}
  private fun showPermissions(){val origin=tabs.getOrNull(current)?.web?.url?:""
   AlertDialog.Builder(this).setTitle("Site permissions").setMessage("Site: $origin\n\nCamera, microphone and location are asked per site when requested. Downloads go to the Downloads folder.")
    .setPositiveButton("App settings"){_,_->startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:$packageName")))}
@@ -232,20 +220,10 @@ class MainActivity : AppCompatActivity() {
    0->{dark=!dark;prefs.edit().putBoolean("dark",dark).apply();recreate()}
    1->{desktopDefault=!desktopDefault;prefs.edit().putBoolean("desktop",desktopDefault).apply();toast("Saved")}
    2->showZoom();3->toast("DuckDuckGo");4->clearData();5->showAbout()}}}
-   "Text zoom: $zoom%","Search engine: DuckDuckGo","Clear browsing data","About Mithu")
-  AlertDialog.Builder(this).setTitle("Settings").setItems(labels){_,w->when(w){
-   0->{dark=!dark;prefs.edit().putBoolean("dark",dark).apply();recreate()}
-   1->{desktopDefault=!desktopDefault;prefs.edit().putBoolean("desktop",desktopDefault).apply();toast("Saved")}
-   2->showZoom();3->toast("DuckDuckGo");4->clearData()
-   5->showAbout()}}.show()}
  private fun showDownloads(){val a=list("downloads");val items=(a.length()-1 downTo 0).map{a.optJSONObject(it)}
   if(items.isEmpty()){toast("No downloads yet");return}
   sheet("Downloads",items.map{it?.optString("title")?:""}){_->
    try{startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))}catch(e:Exception){toast("Open Files > Downloads")}}}
-  if(items.isEmpty()){toast("No downloads yet");return}
-  AlertDialog.Builder(this).setTitle("Downloads").setItems(items.map{it?.optString("title")}.toTypedArray()){_,_->
-   try{startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))}catch(e:Exception){toast("Open Files > Downloads")}}
-   .setNegativeButton("Close",null).show()}
  private fun download(url:String,ua:String?,cd:String?,mime:String?){
   val name=URLUtil.guessFileName(url,cd,mime)
   try{val req=DownloadManager.Request(Uri.parse(url)).setTitle(name).setMimeType(mime)
