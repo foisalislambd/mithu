@@ -1,3 +1,7 @@
+## 0.3.11
+
+Default new-tab shortcuts now use each site's original icon file, downloaded from its official domain and bundled in `assets/shortcuts/`, instead of marks drawn in code. Mobile and desktop both paint the downloaded icons offline.
+
 ## 0.3.10
 
 Default new-tab shortcuts (YouTube, GitHub, Gmail, Drive, Spotify, Figma, Maps, Wikipedia) now show their original full-colour brand marks instead of generic line icons, on mobile and desktop. The marks are drawn in code and paint offline; no remote favicon is fetched.

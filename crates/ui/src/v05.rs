@@ -172,6 +172,29 @@ pub fn paint(pixels: &mut [u32], width: u32, height: u32, fonts: &FontBook, fram
                 }
             }
             Draw::Landscape(r, dark) => landscape(pixels, width, height, *r, *dark, s),
+            Draw::Image(r, png) => {
+                // Downloaded original shortcut icon, bundled as PNG.
+                // Decode once per icon and cache by byte-slice address.
+                use std::collections::HashMap;
+                use std::sync::{Mutex, OnceLock};
+                static CACHE: OnceLock<Mutex<HashMap<usize, crate::brand::Raster>>> =
+                    OnceLock::new();
+                let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+                let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+                let raster = guard
+                    .entry(png.as_ptr() as usize)
+                    .or_insert_with(|| crate::brand::raster(png));
+                crate::brand::blit(
+                    pixels,
+                    width,
+                    height,
+                    r.0 * s,
+                    r.1 * s,
+                    r.2 * s,
+                    r.3 * s,
+                    raster,
+                );
+            }
             Draw::Surface(_, _) => {}
         }
     }

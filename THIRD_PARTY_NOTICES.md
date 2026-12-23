@@ -28,8 +28,12 @@ Lucide outline set (ISC), not Chromium's vector icons. See
 `crates/ui/icons/NOTICE` and `crates/ui/icons/lucide/LICENSE`.
 Settings-page metrics and the Roboto webfonts under `assets/fonts/roboto/`
 also come from Chromium (`ui/webui/resources/cr_elements/` and
-`ui/webui/resources/roboto/`). No Google or Chrome logos, names, or product
-marks are included; the product mark is Mithu's own.
+`ui/webui/resources/roboto/`). No Chrome logos or product
+marks are included; the product mark is Mithu's own. The default
+new-tab shortcut icons under `assets/shortcuts/` are the sites' own
+icons, downloaded from their official domains and shown only on
+their own shortcut tile (nominative use); see
+`assets/shortcuts/README.md`.
 
 The following is the license from Chromium's `LICENSE` file
 (https://chromium.googlesource.com/chromium/src/+/refs/heads/main/LICENSE).

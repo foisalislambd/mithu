@@ -1,4 +1,4 @@
-0.3.10
+0.3.11
 
 # The first non-comment line is the only version to edit (semver:
 # MAJOR.MINOR.PATCH, with an optional -prerelease). Cargo.toml, Cargo.lock,
