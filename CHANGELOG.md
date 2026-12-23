@@ -1,3 +1,11 @@
+## 0.3.10
+
+Default new-tab shortcuts (YouTube, GitHub, Gmail, Drive, Spotify, Figma, Maps, Wikipedia) now show their original full-colour brand marks instead of generic line icons, on mobile and desktop. The marks are drawn in code and paint offline; no remote favicon is fetched.
+
+## 0.3.9
+
+Mobile UI fixed same-to-same with the v0.5 design: real vector icons at full size, omnibox search/star, bottom bar with tab-count box, and a new-tab page with wordmark, filled search pill, shortcut grid, and Continue browsing from real history.
+
 ## 0.3.8
 
 New v0.5 browser UI on desktop and mobile, replacing the old design: tab strip with loading spinner and audio indicator, omnibox with site-settings tune/lock, menu with New window and zoom row, settings/history/bookmarks/downloads/extensions screens, dark mode with light favicon discs, and a mobile layout with a 56px bottom bar. Real tabs, history, bookmarks, downloads and preferences drive every screen. Release still ships both Android APKs (Mithu and Mithu Lite).

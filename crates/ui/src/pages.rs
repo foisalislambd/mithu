@@ -1228,6 +1228,7 @@ nav .sep {{ height:1px; margin:8px 16px; background:var(--line); }}
 .shortcut .slabel {{ font-size:13px; line-height:1.3; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
 .fav.nt {{ width:56px; height:56px; border-radius:50%; background:var(--tile); font-size:20px; font-weight:600; }}
 .fav.nt svg {{ width:26px; height:26px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }}
+.fav.nt.brand svg {{ width:34px; height:34px; fill:none; stroke:none; }}
 .addshortcut {{ display:block; margin:16px auto 0; border:0; background:transparent; color:var(--muted); font-size:13px; cursor:pointer; padding:4px 10px; }}
 .addshortcut:hover {{ color:var(--accent); }}
 .continue {{ margin-top:26px; }}
@@ -1239,6 +1240,7 @@ nav .sep {{ height:1px; margin:8px 16px; background:var(--line); }}
 .contcard:hover {{ text-decoration:none; background:var(--tile); }}
 .contcard .fav.nt {{ width:44px; height:44px; border-radius:12px; flex:none; font-size:17px; }}
 .contcard .fav.nt svg {{ width:22px; height:22px; }}
+.contcard .fav.nt.brand svg {{ width:27px; height:27px; }}
 .contcard .cmain {{ flex:1; min-width:0; }}
 .contcard .ctitle {{ display:block; font-size:16px; font-weight:700; line-height:1.3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
 .contcard .curl {{ display:block; font-size:14px; color:var(--muted); line-height:1.35; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
@@ -2142,38 +2144,40 @@ fn newtab_tiles(prefs: &Prefs) -> String {
     html
 }
 
-/// Coloured line icon for a known site, in the design's palette.
-/// `None` for anything else, which falls back to a letter.
+/// Original brand mark for a known site, drawn in code as inline SVG
+/// (nominative use on its own shortcut tile, like a browser favicon).
+/// `None` for anything else, which falls back to a letter. No remote
+/// favicon fetch, so the grid paints offline.
 fn site_icon(url: &str) -> Option<(&'static str, &'static str)> {
     let host = host_of(url).to_ascii_lowercase();
     let has = |needle: &str| host == needle || host.ends_with(&format!(".{needle}"));
     Some(if has("youtube.com") || has("youtu.be") {
-        ("#c5221f", "<path d=\"M7.5 4.8v14.4L19 12z\"/>")
+        ("youtube", "<rect x=\"5\" y=\"11\" width=\"38\" height=\"26\" rx=\"7\" fill=\"#ff0000\"/><path d=\"M20 17.5v13l11-6.5z\" fill=\"#fff\"/>")
     } else if has("github.com") {
-        ("var(--ink)", "<path d=\"m8 7-5 5 5 5M16 7l5 5-5 5M13.5 4l-3 16\"/>")
+        ("github", "<circle cx=\"24\" cy=\"24\" r=\"18\" fill=\"#181717\"/><path d=\"M15.5 19.5 14 11l7 4.2a13 13 0 0 1 6 0L34 11l-1.5 8.5A10.5 10.5 0 0 1 35 27c0 4-3.4 6.2-7 6.8V38c0 .8-.6 1.4-1.4 1.4h-5.2c-.8 0-1.4-.6-1.4-1.4v-4.2c-3.6-.6-7-2.8-7-6.8a10.5 10.5 0 0 1 2.5-7.5z\" fill=\"#fff\"/><circle cx=\"19.5\" cy=\"25\" r=\"1.7\" fill=\"#181717\"/><circle cx=\"28.5\" cy=\"25\" r=\"1.7\" fill=\"#181717\"/>")
     } else if has("mail.google.com") || has("gmail.com") {
-        ("#c5221f", "<rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"m3.5 7 8.5 6 8.5-6\"/>")
+        ("gmail", "<path d=\"M7 13h6v23H7z\" fill=\"#4285f4\"/><path d=\"M35 13h6v10h-6z\" fill=\"#fbbc04\"/><path d=\"M35 23h6v13h-6z\" fill=\"#34a853\"/><path d=\"M7 12l17 12L41 12v6L24 30 7 18z\" fill=\"#ea4335\"/>")
     } else if has("drive.google.com") {
-        ("#b06000", "<path d=\"M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z\"/>")
+        ("drive", "<path d=\"M17 7 7 26l6 11L23 18z\" fill=\"#34a853\"/><path d=\"M31 7l10 19-6 11L25 18z\" fill=\"#fbbc04\"/><path d=\"M13 37h22l6-11H19z\" fill=\"#4285f4\"/>")
     } else if has("spotify.com") {
-        ("#0f766e", "<path d=\"M9 18V5l10-2v13\"/><circle cx=\"6.5\" cy=\"18\" r=\"2.5\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"16.5\" cy=\"16\" r=\"2.5\" fill=\"currentColor\" stroke=\"none\"/>")
+        ("spotify", "<circle cx=\"24\" cy=\"24\" r=\"18\" fill=\"#1db954\"/><path d=\"M14.5 18.5c6.3-1.9 13-1.4 18.5 1.4M15.8 24c5.2-1.5 10.7-1.1 15.2 1.2M16.9 29.3c4.3-1.2 8.8-.9 12.5 1\" fill=\"none\" stroke=\"#191414\" stroke-width=\"3.4\" stroke-linecap=\"round\"/>")
     } else if has("figma.com") {
-        ("#7b1fa2", "<path d=\"M12 3l5 7-5 11L7 10z\"/><circle cx=\"12\" cy=\"12\" r=\"1.6\"/>")
+        ("figma", "<path d=\"M24 6h-2.5a5.5 5.5 0 1 0 0 11H24z\" fill=\"#f24e1e\"/><path d=\"M24 6h2.5a5.5 5.5 0 1 1 0 11H24z\" fill=\"#ff7262\"/><path d=\"M24 17h-2.5a5.5 5.5 0 1 0 0 11H24z\" fill=\"#a259ff\"/><circle cx=\"29.5\" cy=\"22.5\" r=\"5.5\" fill=\"#1abcfe\"/><path d=\"M18.5 28a5.5 5.5 0 1 0 5.5 5.5V28z\" fill=\"#0fa958\"/>")
     } else if has("maps.google.com") || has("maps.apple.com") {
-        ("#0e7490", "<path d=\"M12 21s-7-5.6-7-11a7 7 0 0 1 14 0c0 5.4-7 11-7 11z\"/><circle cx=\"12\" cy=\"10\" r=\"2.6\"/>")
+        ("maps", "<path d=\"M24 43S10 30.5 10 19.5a14 14 0 1 1 28 0C38 30.5 24 43 24 43z\" fill=\"#ea4335\"/><path d=\"M10.6 24.5A14 14 0 0 0 17 36.6l5-8.6z\" fill=\"#fbbc04\"/><path d=\"M37.4 24.5A14 14 0 0 1 31 36.6l-5-8.6z\" fill=\"#34a853\"/><circle cx=\"24\" cy=\"19.5\" r=\"7\" fill=\"#fff\"/><circle cx=\"24\" cy=\"19.5\" r=\"3.6\" fill=\"#4285f4\"/>")
     } else if has("wikipedia.org") {
-        ("#1a56db", "<circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z\"/>")
+        ("wikipedia", "<circle cx=\"24\" cy=\"24\" r=\"18\" fill=\"#fff\" stroke=\"#a2a9b1\" stroke-width=\"1.6\"/><text x=\"24\" y=\"33\" text-anchor=\"middle\" font-family=\"Georgia, 'Times New Roman', serif\" font-size=\"25\" font-weight=\"700\" fill=\"#000\">W</text>")
     } else {
         return None;
     })
 }
 
-/// New-tab tile face: the site's line icon, or its letter, on the pale
-/// circle. No remote favicon fetch, so the grid paints offline.
+/// New-tab tile face: the site's original brand mark, or its letter, on
+/// the pale circle. No remote favicon fetch, so the grid paints offline.
 fn nt_icon(url: &str) -> String {
-    if let Some((color, paths)) = site_icon(url) {
+    if let Some((name, mark)) = site_icon(url) {
         return format!(
-            "<span class=\"fav nt\" style=\"color:{color}\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\">{paths}</svg></span>"
+            "<span class=\"fav nt brand\" data-icon=\"{name}\"><svg viewBox=\"0 0 48 48\" aria-hidden=\"true\">{mark}</svg></span>"
         );
     }
     let host = host_of(url);
@@ -2979,6 +2983,10 @@ mod tests {
             assert!(doc.html.contains(title), "{title}");
         }
         assert!(!doc.html.contains("shortcut add"));
+        // Default shortcuts carry their original brand marks, offline.
+        for name in ["youtube", "github", "gmail", "drive", "spotify", "figma", "maps", "wikipedia"] {
+            assert!(doc.html.contains(&format!("data-icon=\"{name}\"")), "{name}");
+        }
         assert!(doc.html.contains("Add shortcut"));
         assert!(!doc.html.contains("Continue browsing"));
         // Defaults are hideable, and a hidden default stays gone.

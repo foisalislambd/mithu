@@ -14,7 +14,7 @@ members = [
 exclude = ["third_party/servo"]
 
 [workspace.package]
-version = "0.3.5"
+version = "0.3.10"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
