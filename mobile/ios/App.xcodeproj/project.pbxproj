@@ -1,5 +1,5 @@
 // Version keys only. This is not a buildable Xcode project.
 // MARKETING_VERSION and CURRENT_PROJECT_VERSION stay in lockstep with VERSION.md.
-MARKETING_VERSION = 0.3.11;
-CURRENT_PROJECT_VERSION = 3011;
+MARKETING_VERSION = 0.3.12;
+CURRENT_PROJECT_VERSION = 3012;
 PRODUCT_BUNDLE_IDENTIFIER = org.mithu.lite;

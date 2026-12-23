@@ -26,7 +26,8 @@ import java.io.File
  * the real WebViews and stored history/bookmarks/downloads.
  */
 class MainActivity : AppCompatActivity() {
- private class Tab(val web:WebView,var title:String,val incognito:Boolean,var desktop:Boolean=false)
+ private class Tab(val web:WebView,var title:String,val incognito:Boolean,var desktop:Boolean=false){
+  var thumb:Bitmap?=null; var favicon:Bitmap?=null }
  private lateinit var address:EditText; private lateinit var tabsBtn:TextView
  private lateinit var backBtn:ImageButton; private lateinit var fwdBtn:ImageButton; private lateinit var tabSlot:FrameLayout
  private lateinit var progress:ProgressBar; private lateinit var pages:FrameLayout
@@ -156,13 +157,15 @@ class MainActivity : AppCompatActivity() {
    override fun doUpdateVisitedHistory(v:WebView,url:String,isReload:Boolean){
     if(tabs.getOrNull(current)?.web===v)refresh()}
    override fun onPageFinished(v:WebView,url:String){val t=tabs.getOrNull(current)?:return; if(t.web!==v)return
-    address.setText(display(url)); v.title?.takeIf{it.isNotBlank()}?.let{t.title=it;if(!t.incognito)addEntry("history",it,url)}; refresh()}
+    address.setText(display(url)); v.title?.takeIf{it.isNotBlank()}?.let{t.title=it;if(!t.incognito)addEntry("history",it,url)}; refresh()
+    v.postDelayed({if(tabs.getOrNull(current)?.web===v)captureThumb(t)},350)}
    override fun onReceivedSslError(v:WebView,h:SslErrorHandler,e:android.net.http.SslError){
     AlertDialog.Builder(this@MainActivity).setTitle("Certificate problem").setMessage("This site's certificate is not trusted. Continue anyway?")
      .setPositiveButton("Continue"){_,_->h.proceed()}.setNegativeButton("Go back"){_,_->h.cancel()}.show()}}
   web.webChromeClient=object:WebChromeClient(){
    override fun onProgressChanged(v:WebView,p:Int){if(tabs.getOrNull(current)?.web===v){progress.progress=p;progress.visibility=if(p in 1..99)View.VISIBLE else View.GONE}}
    override fun onReceivedTitle(v:WebView,t:String?){tabs.firstOrNull{it.web===v}?.title=t?:""}
+   override fun onReceivedIcon(v:WebView,icon:Bitmap?){tabs.firstOrNull{it.web===v}?.favicon=icon}
    override fun onCreateWindow(v:WebView,isDialog:Boolean,isUserGesture:Boolean,resultMsg:Message):Boolean{
     val t=tabs.getOrNull(current); openTab("about:blank",t?.incognito?:false)
     val transport=resultMsg.obj as WebView.WebViewTransport; transport.webView=tabs.last().web; resultMsg.sendToTarget(); return true}
@@ -184,7 +187,8 @@ class MainActivity : AppCompatActivity() {
  private fun openTab(url:String,incognito:Boolean){val web=newWebView(incognito);val t=Tab(web,if(incognito)"Incognito Tab" else "New Tab",incognito,desktopDefault)
   tabs.add(t); pages.addView(web,FrameLayout.LayoutParams(-1,-1)); selectTab(tabs.lastIndex)
   if(t.desktop)applyDesktop(t); if(url!="about:blank")web.loadUrl(url)}
- private fun selectTab(i:Int){if(i !in tabs.indices)return;current=i
+ private fun selectTab(i:Int){if(i !in tabs.indices)return
+  if(i!=current)tabs.getOrNull(current)?.let{captureThumb(it)};current=i
   tabs.forEachIndexed{j,t->t.web.visibility=if(j==i)View.VISIBLE else View.GONE}
   address.setText(display(tabs[i].web.url?:"")); refresh()}
  private fun closeTab(i:Int){if(i !in tabs.indices)return;val r=tabs.removeAt(i);pages.removeView(r.web);r.web.destroy()
@@ -196,10 +200,141 @@ class MainActivity : AppCompatActivity() {
  private fun bookmarkCurrent(){val t=tabs.getOrNull(current)?:return
   t.web.url?.let{u->addEntry("bookmarks",t.title,u);toast("Bookmarked")}}
  private fun load(u:String){tabs.getOrNull(current)?.web?.loadUrl(u)}
- private fun showTabs(){val labels=tabs.mapIndexed{i,t->(if(i==current)"● " else "")+(if(t.incognito)"Private · " else "")+t.title.ifBlank{t.web.url?:"New Tab"}}.toMutableList()
-  labels.add("＋ New tab"); labels.add("＋ New private tab"); labels.add("✕ Close current tab")
-  sheet("Tabs",labels){w->when(w){tabs.size->openTab(assetUrl("newtab.html"),false)
-   tabs.size+1->openTab(assetUrl("newtab.html"),true);tabs.size+2->closeTab(current);else->selectTab(w)}}}
+ // Snapshot the visible page for its tab-grid card. Incognito pages are
+ // never captured, so a private tab's card shows a placeholder instead.
+ private fun captureThumb(t:Tab){if(t.incognito)return; val w=t.web.width; val h=t.web.height
+  if(w<=0||h<=0||t.web.visibility!=View.VISIBLE)return
+  try{val scale=minOf(1f,420f/w); val bmp=Bitmap.createBitmap((w*scale).toInt().coerceAtLeast(1),
+    (h*scale).toInt().coerceAtLeast(1),Bitmap.Config.ARGB_8888)
+   val canvas=Canvas(bmp); canvas.scale(scale,scale); t.web.draw(canvas); t.thumb=bmp}catch(e:Exception){}}
+ private fun rounded(color:Int,radius:Int)=GradientDrawable().apply{cornerRadius=dp(radius).toFloat();setColor(color)}
+ // Chrome-style tab switcher (owner screenshot 2026-12-23): full screen,
+ // "+" new-tab button, tab-count / grid pill and overflow on top, a
+ // "Search your tabs" pill, then a two-column grid of cards. Each card
+ // is favicon + title + close over a page thumbnail; the current tab's
+ // card is filled with the light-blue selected colour.
+ private fun showTabs(){
+  tabs.getOrNull(current)?.let{captureThumb(it)}
+  val pageBg=if(dark)Color.rgb(19,19,20) else Color.rgb(248,249,250)
+  val cardBg=if(dark)Color.rgb(53,54,58) else Color.WHITE
+  val chipBg=if(dark)Color.rgb(69,71,75) else Color.rgb(232,234,237)
+  val searchBg=if(dark)Color.rgb(53,54,58) else Color.rgb(232,234,237)
+  val selBg=if(dark)Color.rgb(168,199,250) else Color.rgb(211,227,253)
+  val selFg=Color.rgb(19,19,20)
+  val dlg=Dialog(this)
+  val rootBox=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(pageBg)
+   setPadding(dp(16),dp(12),dp(16),dp(16))}
+  rootBox.setOnApplyWindowInsetsListener{v,i->
+   if(Build.VERSION.SDK_INT>=30){val b=i.getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+    v.setPadding(dp(16)+b.left,dp(12)+b.top,dp(16)+b.right,dp(16)+b.bottom)}
+   else @Suppress("DEPRECATION") v.setPadding(dp(16),dp(12)+i.systemWindowInsetTop,dp(16),dp(16)+i.systemWindowInsetBottom); i}
+  var cols=2; var query=""
+  val gridBox=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+  lateinit var rebuild:()->Unit
+  // Header: + | count/grid pill | overflow
+  val header=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+  header.addView(ImageButton(this).apply{setImageResource(R.drawable.ic_add);contentDescription="New tab"
+   setColorFilter(selFg);background=rounded(selBg,16);scaleType=ImageView.ScaleType.CENTER
+   setOnClickListener{dlg.dismiss();openTab(assetUrl("newtab.html"),false)}},
+   LinearLayout.LayoutParams(dp(52),dp(52)))
+  header.addView(View(this),LinearLayout.LayoutParams(0,dp(1),1f))
+  val pillBox=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
+   background=rounded(cardBg,28);setPadding(dp(4),dp(4),dp(4),dp(4))}
+  val countChip=FrameLayout(this).apply{background=rounded(chipBg,24);contentDescription="Tabs: ${tabs.size}"}
+  countChip.addView(TextView(this).apply{text=tabs.size.toString();textSize=14f;typeface=Typeface.DEFAULT_BOLD
+   gravity=Gravity.CENTER;setTextColor(fg());setPadding(dp(7),dp(2),dp(7),dp(2))
+   background=GradientDrawable().apply{cornerRadius=dp(6).toFloat();setColor(Color.TRANSPARENT);setStroke(dp(2),fg())}},
+   FrameLayout.LayoutParams(-2,-2,Gravity.CENTER))
+  pillBox.addView(countChip,LinearLayout.LayoutParams(dp(60),dp(48)))
+  val gridBtn=ImageButton(this).apply{setImageResource(R.drawable.ic_grid);contentDescription="Toggle grid columns"
+   setColorFilter(fg());background=null;scaleType=ImageView.ScaleType.CENTER
+   setOnClickListener{cols=if(cols==2)3 else 2;rebuild()}}
+  pillBox.addView(gridBtn,LinearLayout.LayoutParams(dp(60),dp(48)))
+  header.addView(pillBox,LinearLayout.LayoutParams(-2,dp(56)))
+  header.addView(View(this),LinearLayout.LayoutParams(0,dp(1),1f))
+  header.addView(ImageButton(this).apply{setImageResource(R.drawable.ic_more_vert);contentDescription="More options"
+   setColorFilter(fg());background=rippleBg();scaleType=ImageView.ScaleType.CENTER
+   setOnClickListener{dlg.dismiss();sheet("",listOf("New private tab","Close all tabs")){w->when(w){
+    0->openTab(assetUrl("newtab.html"),true)
+    1->{while(tabs.size>1)closeTab(tabs.lastIndex);closeTab(0)}}}}},
+   LinearLayout.LayoutParams(dp(48),dp(52)))
+  rootBox.addView(header,LinearLayout.LayoutParams(-1,dp(56)))
+  // Search your tabs
+  val search=EditText(this).apply{hint="Search your tabs";textSize=18f;isSingleLine=true
+   setTextColor(fg());setHintTextColor(muted());background=rounded(searchBg,28)
+   setPadding(dp(22),0,dp(22),0);imeOptions=EditorInfo.IME_ACTION_SEARCH
+   addTextChangedListener(object:android.text.TextWatcher{
+    override fun afterTextChanged(s:android.text.Editable?){query=s?.toString()?.trim()?.lowercase()?:"";rebuild()}
+    override fun beforeTextChanged(s:CharSequence?,a:Int,b:Int,c:Int){}
+    override fun onTextChanged(s:CharSequence?,a:Int,b:Int,c:Int){}})}
+  rootBox.addView(search,LinearLayout.LayoutParams(-1,dp(56)).apply{topMargin=dp(16)})
+  rootBox.addView(ScrollView(this).apply{addView(gridBox);isVerticalScrollBarEnabled=false},
+   LinearLayout.LayoutParams(-1,0,1f).apply{topMargin=dp(16)})
+  fun card(i:Int):View{val t=tabs[i]; val sel=i==current
+   val title=(if(t.incognito)"Private · " else "")+t.title.ifBlank{t.web.url?:"New Tab"}
+   val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;isClickable=true;isFocusable=true
+    background=rounded(if(sel)selBg else cardBg,24);contentDescription=title
+    setOnClickListener{dlg.dismiss();selectTab(i)}}
+   val head=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
+    setPadding(dp(12),0,dp(2),0)}
+   val fav=t.favicon
+   if(fav!=null)head.addView(ImageView(this).apply{setImageBitmap(fav);scaleType=ImageView.ScaleType.FIT_CENTER
+    importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO},LinearLayout.LayoutParams(dp(24),dp(24)))
+   else head.addView(TextView(this).apply{text=title.trim().firstOrNull()?.uppercase()?:"M";textSize=13f
+    typeface=Typeface.DEFAULT_BOLD;gravity=Gravity.CENTER;setTextColor(if(sel)selFg else fg())
+    background=GradientDrawable().apply{shape=GradientDrawable.OVAL;setColor(if(sel)Color.WHITE else chipBg)}
+    importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO},LinearLayout.LayoutParams(dp(24),dp(24)))
+   head.addView(TextView(this).apply{text=title;textSize=17f;isSingleLine=true
+    ellipsize=android.text.TextUtils.TruncateAt.END;setTextColor(if(sel)selFg else fg())
+    setPadding(dp(10),0,dp(2),0)},LinearLayout.LayoutParams(0,-2,1f))
+   head.addView(ImageButton(this).apply{setImageResource(R.drawable.ic_close)
+    contentDescription="Close tab: $title";setColorFilter(if(sel)selFg else fg());background=rippleBg()
+    scaleType=ImageView.ScaleType.CENTER
+    setOnClickListener{closeTab(i);if(tabs.size==1&&query.isEmpty())dlg.dismiss() else rebuild()}},
+    LinearLayout.LayoutParams(dp(44),dp(48)))
+   box.addView(head,LinearLayout.LayoutParams(-1,dp(52)))
+   val thumbBox=FrameLayout(this).apply{background=rounded(if(dark)Color.rgb(32,33,36) else Color.rgb(241,243,244),18)
+    clipToOutline=true;outlineProvider=object:ViewOutlineProvider(){
+     override fun getOutline(v:View,o:Outline){o.setRoundRect(0,0,v.width,v.height,dp(18).toFloat())}}}
+   val bmp=t.thumb
+   if(bmp!=null&&!t.incognito){
+    // Top crop: the card shows the top of the page, like Chrome.
+    val cropH=minOf(bmp.height,(bmp.width*1.05f).toInt().coerceAtLeast(1))
+    val cropped=try{Bitmap.createBitmap(bmp,0,0,bmp.width,cropH)}catch(e:Exception){bmp}
+    thumbBox.addView(ImageView(this).apply{setImageBitmap(cropped);scaleType=ImageView.ScaleType.CENTER_CROP
+     importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO},FrameLayout.LayoutParams(-1,-1))
+   }else{
+    thumbBox.addView(TextView(this).apply{text=if(t.incognito)"Private tab" else display(t.web.url?:"").ifBlank{"New Tab"}
+     textSize=15f;gravity=Gravity.CENTER;setTextColor(muted());setPadding(dp(12),dp(12),dp(12),dp(12))},
+     FrameLayout.LayoutParams(-1,-1))
+   }
+   box.addView(thumbBox,LinearLayout.LayoutParams(-1,0,1f).apply{
+    leftMargin=dp(8);rightMargin=dp(8);bottomMargin=dp(8)})
+   return box}
+  rebuild={
+   gridBox.removeAllViews()
+   val shown=tabs.indices.filter{i->query.isEmpty()||tabs[i].title.lowercase().contains(query)||
+    (tabs[i].web.url?:"").lowercase().contains(query)}
+   if(shown.isEmpty())gridBox.addView(TextView(this).apply{text="No tabs match \"$query\"";textSize=16f
+    setTextColor(muted());gravity=Gravity.CENTER;setPadding(0,dp(48),0,dp(48))},
+    LinearLayout.LayoutParams(-1,-2))
+   var r=0
+   while(r<shown.size){val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
+    for(c in 0 until cols){val idx=r+c
+     if(idx<shown.size)row.addView(card(shown[idx]),
+      LinearLayout.LayoutParams(0,dp(if(cols==2)238 else 190),1f).apply{
+       if(c>0)leftMargin=dp(12)})
+     else row.addView(View(this),LinearLayout.LayoutParams(0,dp(1),1f).apply{
+      if(c>0)leftMargin=dp(12)})}
+    gridBox.addView(row,LinearLayout.LayoutParams(-1,-2).apply{if(r>0)topMargin=dp(12)})
+    r+=cols}
+  }
+  rebuild()
+  dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+  dlg.setContentView(rootBox)
+  dlg.window?.apply{setLayout(-1,-1);setBackgroundDrawable(android.graphics.drawable.ColorDrawable(pageBg))
+   setDimAmount(0f);statusBarColor=pageBg;navigationBarColor=pageBg}
+  dlg.show()}
  private fun showList(key:String,title:String){val a=list(key);val items=(a.length()-1 downTo 0).map{a.optJSONObject(it)}
   if(items.isEmpty()){toast("No $title yet");return}
   val labels=items.map{(it?.optString("title")?:"")+"\n"+(it?.optString("url")?:"")}.toMutableList(); labels.add("Clear all")
