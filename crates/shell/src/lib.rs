@@ -1836,6 +1836,19 @@ impl Browser {
     }
 
     pub fn frame_hit(&self, x: f32, y: f32) -> Option<FrameHit> {
+        let scale = if self.scale > 0.0 { self.scale } else { 1.0 };
+        if let Some(kind) =
+            mithu_ui::v05::caption_hit(x / scale, y / scale, self.viewport_w / scale)
+        {
+            return Some(match kind {
+                "min" => FrameHit::Minimize,
+                "max" => FrameHit::Maximize,
+                _ => FrameHit::Close,
+            });
+        }
+        if y / scale < 46.0 && self.ui_frame.hit(x / scale, y / scale).is_none() {
+            return Some(FrameHit::Drag);
+        }
         match self.click_target(x, y) {
             Click::Frame(hit) => Some(hit),
             _ => None,
@@ -3295,6 +3308,7 @@ impl Browser {
     fn draw_chrome(&mut self, pixels: &mut [u32], width: u32, height: u32) {
         self.sync_ui();
         mithu_ui::v05::paint(pixels, width, height, &self.fonts, &self.ui_frame, self.scale);
+        mithu_ui::v05::paint_caption(pixels, width, height, self.ui.dark, self.scale);
     }
 
     fn chrome_state(&self) -> chrome::State<'_> {

@@ -221,3 +221,48 @@ pub fn profile_from_prefs(prefs: &crate::pages::Prefs) -> browser_ui::Profile {
         hardware_acceleration: prefs.hardware,
     }
 }
+
+/// Caption buttons (minimize / maximize / close) for the undecorated
+/// desktop window: the v0.5 chrome has none, the host paints them in
+/// the tab strip's top-right corner.
+pub fn paint_caption(pixels: &mut [u32], width: u32, height: u32, dark: bool, scale: f32) {
+    let s = if scale > 0.0 { scale } else { 1.0 };
+    let ink = if dark { 0xe8eaed } else { 0x202124 };
+    let w = width as f32 / s;
+    for (i, kind) in ["min", "max", "close"].iter().enumerate() {
+        let cx = w - 138.0 + i as f32 * 46.0 + 23.0;
+        let cy = 23.0;
+        let pts: Vec<(f32, f32)> = match *kind {
+            "min" => vec![(cx - 6.0, cy), (cx + 6.0, cy)],
+            "max" => vec![
+                (cx - 5.0, cy - 5.0),
+                (cx + 5.0, cy - 5.0),
+                (cx + 5.0, cy + 5.0),
+                (cx - 5.0, cy + 5.0),
+                (cx - 5.0, cy - 5.0),
+            ],
+            _ => vec![(cx - 5.0, cy - 5.0), (cx + 5.0, cy + 5.0)],
+        };
+        stroke_path(pixels, width, height, &pts, ink, 1.4, s);
+        if *kind == "close" {
+            stroke_path(
+                pixels,
+                width,
+                height,
+                &[(cx + 5.0, cy - 5.0), (cx - 5.0, cy + 5.0)],
+                ink,
+                1.4,
+                s,
+            );
+        }
+    }
+}
+
+/// Which caption button a logical point hits, if any.
+pub fn caption_hit(x: f32, y: f32, logical_width: f32) -> Option<&'static str> {
+    if y >= 46.0 || x < logical_width - 138.0 {
+        return None;
+    }
+    let i = ((x - (logical_width - 138.0)) / 46.0) as usize;
+    ["min", "max", "close"].get(i).copied()
+}

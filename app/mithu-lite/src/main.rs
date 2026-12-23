@@ -1325,6 +1325,22 @@ impl App {
     fn click(&mut self, x: f32, y: f32) {
         self.sync_ui();
         let scale = if self.scale > 0.0 { self.scale } else { 1.0 };
+        if let Some(kind) = mithu_ui::v05::caption_hit(x / scale, y / scale, self.config.width / scale) {
+            if let Some(window) = &self.window {
+                match kind {
+                    "min" => { let _ = window.set_minimized(true); }
+                    "max" => window.set_maximized(!window.is_maximized()),
+                    _ => std::process::exit(0),
+                }
+            }
+            return;
+        }
+        if y / scale < 46.0 && self.ui_frame.hit(x / scale, y / scale).is_none() {
+            if let Some(window) = &self.window {
+                let _ = window.drag_window();
+            }
+            return;
+        }
         if let Some(action) = self.ui_frame.hit(x / scale, y / scale) {
             self.ui_action(action);
             return;
@@ -2744,6 +2760,7 @@ impl App {
         let (pixels, hover, generation) = {
             let mut pixels = vec![0x00ff_ffff; (px_w as usize) * (px_h as usize)];
             mithu_ui::v05::paint(&mut pixels, px_w, px_h, &self.fonts, &self.ui_frame, self.scale);
+            mithu_ui::v05::paint_caption(&mut pixels, px_w, px_h, self.ui.dark, self.scale);
             let model = self.model();
             (pixels, Hit::None, model.generation)
         };
