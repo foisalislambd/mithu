@@ -166,21 +166,12 @@ class MainActivity : AppCompatActivity() {
   labels.add("＋ New tab"); labels.add("＋ New private tab"); labels.add("✕ Close current tab")
   sheet("Tabs",labels){w->when(w){tabs.size->openTab(assetUrl("newtab.html"),false)
    tabs.size+1->openTab(assetUrl("newtab.html"),true);tabs.size+2->closeTab(current);else->selectTab(w)}}}
-  AlertDialog.Builder(this).setTitle("Tabs").setItems(labels){_,w->selectTab(w)}
-   .setPositiveButton("New tab"){_,_->openTab(assetUrl("newtab.html"),false)}
-   .setNeutralButton("New incognito"){_,_->openTab(assetUrl("newtab.html"),true)}
-   .setNegativeButton("Close current"){_,_->closeTab(current)}.show()}
  private fun showList(key:String,title:String){val a=list(key);val items=(a.length()-1 downTo 0).map{a.optJSONObject(it)}
   if(items.isEmpty()){toast("No $title yet");return}
   val labels=items.map{(it?.optString("title")?:"")+"
 "+(it?.optString("url")?:"")}.toMutableList(); labels.add("Clear all")
   sheet(title,labels){w->if(w==items.size){saveList(key,JSONArray());toast("$title cleared")}
    else items[w]?.optString("url")?.let{load(it)}}}
-  if(items.isEmpty()){toast("No $title yet");return}
-  AlertDialog.Builder(this).setTitle(title).setItems(items.map{it?.optString("title")+"\n"+it?.optString("url")}.toTypedArray()){_,w->
-   items[w]?.optString("url")?.let{load(it)}}
-   .setNeutralButton("Clear all"){_,_->saveList(key,JSONArray());toast("$title cleared")}
-   .setNegativeButton("Close",null).show()}
 
  // v0.5 sheet: rounded card anchored to the bottom, 52dp rows.
  private fun sheet(title:String,items:List<String>,pick:(Int)->Unit){
