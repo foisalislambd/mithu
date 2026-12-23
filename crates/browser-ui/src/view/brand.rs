@@ -35,94 +35,103 @@ impl Frame {
             0.,
         );
     }
-    // The site label selects an original category symbol, never a downloaded logo.
+    // Original brand mark for a known site, drawn with the frame
+    // primitives (nominative use on its own shortcut tile, like a
+    // browser favicon). Unknown sites fall back to a letter.
     pub(super) fn site(&mut self, name: &str, x: f32, y: f32, k: f32, dark: bool) {
         if dark {
             let r = 15. * k;
             self.fill(Rect(x - r, y - r, 2. * r, 2. * r), r, 0xe9edf4);
         }
-        let c = match name {
-            "YouTube" => 0xb93750,
-            "Gmail" => 0xbb4235,
-            "Drive" => 0x9d6309,
-            "Spotify" => 0x00765c,
-            "Figma" => 0x7849ae,
-            "Maps" => 0x14718d,
-            "Wikipedia" => 0x245fa8,
-            _ => 0x25354a,
-        };
-        let mut line = |pts: &[(f32, f32)]| self.path(x, y, k, pts, c, 2.05 * k);
+        macro_rules! disc {
+            ($cx:expr, $cy:expr, $r:expr, $c:expr $(,)?) => {
+                self.fill(
+                    Rect(x + ($cx - $r) * k, y + ($cy - $r) * k, 2. * $r * k, 2. * $r * k),
+                    $r * k,
+                    $c,
+                )
+            };
+        }
+        macro_rules! poly {
+            ($pts:expr, $c:expr $(,)?) => {
+                self.path(x, y, k, $pts, $c, 0.)
+            };
+        }
         match name {
             "YouTube" => {
-                line(&[(-6., -10.), (10., 0.), (-6., 10.), (-6., -10.)]);
+                self.fill(Rect(x - 12.5 * k, y - 8.5 * k, 25. * k, 17. * k), 5. * k, 0xff0000);
+                poly!(&[(-3.5, -4.5), (-3.5, 4.5), (5., 0.)], 0xffffff);
+            }
+            "GitHub" => {
+                disc!(0., 0., 12., 0x181717);
+                poly!(&[(-6., -3.), (-7., -8.5), (-2.5, -5.5)], 0xffffff);
+                poly!(&[(6., -3.), (7., -8.5), (2.5, -5.5)], 0xffffff);
+                disc!(0., 0.5, 6.5, 0xffffff);
+                poly!(&[(-4.5, 4.), (4.5, 4.), (3.5, 10.5), (-3.5, 10.5)], 0xffffff);
+                disc!(-2.8, 0., 1.1, 0x181717);
+                disc!(2.8, 0., 1.1, 0x181717);
             }
             "Gmail" => {
-                line(&[(-10., -7.), (10., -7.), (10., 7.), (-10., 7.), (-10., -7.)]);
-                line(&[(-10., -6.), (0., 1.), (10., -6.)]);
+                self.fill(Rect(x - 11. * k, y - 7. * k, 4. * k, 15. * k), 0., 0x4285f4);
+                self.fill(Rect(x + 7. * k, y - 7. * k, 4. * k, 6.5 * k), 0., 0xfbbc04);
+                self.fill(Rect(x + 7. * k, y - 0.5 * k, 4. * k, 8.5 * k), 0., 0x34a853);
+                poly!(
+                    &[(-11., -8.), (0., 0.), (11., -8.), (11., -4.), (0., 4.), (-11., -4.)],
+                    0xea4335,
+                );
             }
-            "Drive" => line(&[
-                (-10., 8.),
-                (-10., -8.),
-                (-3., -8.),
-                (0., -5.),
-                (10., -5.),
-                (10., 8.),
-                (-10., 8.),
-                (-10., -2.),
-                (10., -2.),
-            ]),
+            "Drive" => {
+                poly!(&[(-4.5, -11.), (-11., 4.), (-7., 11.), (-0.5, -4.)], 0x34a853);
+                poly!(&[(4.5, -11.), (11., 4.), (7., 11.), (0.5, -4.)], 0xfbbc04);
+                poly!(&[(-7., 11.), (7., 11.), (11., 4.), (-3., 4.)], 0x4285f4);
+            }
             "Spotify" => {
-                line(&[(-4., 6.), (-4., -7.), (9., -10.), (9., 3.)]);
-                for (u, v) in [(-7., 7.), (6., 4.)] {
-                    self.fill(
-                        Rect(x + (u - 3.5) * k, y + (v - 3.) * k, 7. * k, 6. * k),
-                        3. * k,
-                        c,
-                    );
+                disc!(0., 0., 12., 0x1db954);
+                for (half, top, sag) in [(7.5, -5.5, 2.6), (6.5, -1.5, 2.2), (5.5, 2.5, 1.8)] {
+                    let pts: Vec<(f32, f32)> = (0..=16)
+                        .map(|i| {
+                            let u = -1. + i as f32 / 8.;
+                            (u * half, top + sag * u * u)
+                        })
+                        .collect();
+                    self.path(x, y, k, &pts, 0x191414, 2.2 * k);
                 }
             }
             "Figma" => {
-                line(&[
-                    (-10., 10.),
-                    (-7., -3.),
-                    (3., -7.),
-                    (7., -3.),
-                    (3., 7.),
-                    (-10., 10.),
-                    (-2., 2.),
-                ]);
-                line(&[(2., -8.), (5., -11.), (11., -5.), (8., -2.)]);
-                line(&super::symbol::arc(-1., 1., 2., 0., 1.));
+                self.fill(Rect(x - 6.5 * k, y - 12. * k, 6.5 * k, 8. * k), 4. * k, 0xf24e1e);
+                self.fill(Rect(x, y - 12. * k, 6.5 * k, 8. * k), 4. * k, 0xff7262);
+                self.fill(Rect(x - 6.5 * k, y - 4. * k, 6.5 * k, 8. * k), 4. * k, 0xa259ff);
+                disc!(3.25, 0., 4., 0x1abcfe);
+                disc!(-2.5, 8., 4., 0x0fa958);
+                self.fill(Rect(x - 6.5 * k, y + 4. * k, 6.5 * k, 4. * k), 0., 0x0fa958);
             }
             "Maps" => {
-                line(&super::symbol::arc(0., -3., 7.5, 0.39, 1.11));
-                line(&[(-5.8, 1.8), (0., 10.), (5.8, 1.8)]);
-                line(&super::symbol::arc(0., -3., 2.4, 0., 1.));
+                let mut pin = super::symbol::arc(0., -3., 9.5, 0.5, 1.0);
+                pin.push((0., 12.5));
+                pin.extend(super::symbol::arc(0., -3., 9.5, 0.0, 0.5));
+                poly!(&pin, 0xea4335);
+                poly!(&[(-8.5, 1.), (-4.5, 9.), (-1.5, 3.5)], 0xfbbc04);
+                poly!(&[(8.5, 1.), (4.5, 9.), (1.5, 3.5)], 0x34a853);
+                disc!(0., -3., 4.8, 0xffffff);
+                disc!(0., -3., 2.4, 0x4285f4);
             }
             "Wikipedia" => {
-                line(&super::symbol::arc(0., 0., 10., 0., 1.));
-                line(&[(-10., 0.), (10., 0.)]);
-                line(&[
-                    (0., -10.),
-                    (-4., -5.),
-                    (-4., 5.),
-                    (0., 10.),
-                    (4., 5.),
-                    (4., -5.),
-                    (0., -10.),
-                ]);
-            }
-            "GitHub" => {
-                line(&[(-5., -6.), (-11., 0.), (-5., 6.)]);
-                line(&[(5., -6.), (11., 0.), (5., 6.)]);
-                line(&[(2., -9.), (-2., 9.)]);
+                disc!(0., 0., 12., 0xffffff);
+                self.text(
+                    Rect(x - 12. * k, y - 12. * k, 24. * k, 24. * k),
+                    "W",
+                    17. * k,
+                    0x000000,
+                    true,
+                    true,
+                );
             }
             "New tab" => self.bird(x, y, k * 0.62),
             _ => self.text(
                 Rect(x - 12. * k, y - 12. * k, 24. * k, 24. * k),
                 &name.chars().take(1).collect::<String>(),
                 18. * k,
-                c,
+                0x25354a,
                 true,
                 true,
             ),
