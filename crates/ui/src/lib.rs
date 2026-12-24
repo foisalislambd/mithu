@@ -1,4 +1,4 @@
-//! Desktop frame shared by the Servo build and Mithu Lite.
+//! Desktop frame shared by the Servo build and Mithu Mini.
 //!
 //! The tab strip, toolbar, omnibox, bookmarks bar, and status bubble are
 //! painted here. Lucide outline icons are rasterized in [`icons`]. Neither

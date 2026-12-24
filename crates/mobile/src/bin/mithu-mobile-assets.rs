@@ -11,7 +11,7 @@ fn main() {
     let version = version();
     mithu_mobile::install_assets(
         std::path::Path::new(&dir),
-        mithu_mobile::Edition::Lite,
+        mithu_mobile::Edition::Mini,
         &version,
     )
     .unwrap_or_else(|error| {

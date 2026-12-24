@@ -56,26 +56,26 @@ val downloadServoAar = tasks.register("downloadServoAar") {
 }
 
 android {
-    namespace = "org.mithu.lite"
+    namespace = "org.mithu.mini"
     // Servo's AAR metadata requires compileSdk 37.2.
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
 
     defaultConfig {
-        applicationId = "org.mithu.lite"
+        applicationId = "org.mithu.mini"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3014
-        versionName = "0.3.14"
+        versionCode = 3015
+        versionName = "0.3.15"
     }
 
     flavorDimensions += "engine"
     productFlavors {
-        create("lite") {
+        create("mini") {
             dimension = "engine"
-            applicationId = "org.mithu.lite"
-            resValue("string", "app_name", "Mithu Lite")
+            applicationId = "org.mithu.mini"
+            resValue("string", "app_name", "Mithu Mini")
         }
         create("servo") {
             dimension = "engine"
@@ -90,13 +90,13 @@ android {
     }
 
     buildFeatures {
-        // Flavor app_name values (Mithu / Mithu Lite).
+        // Flavor app_name values (Mithu / Mithu Mini).
         resValues = true
     }
     buildTypes {
         release {
             // Release APKs (not debug builds) ship in GitHub releases:
-            // R8 + resource shrinking keep Lite small again. Signed
+            // R8 + resource shrinking keep Mini small again. Signed
             // with the debug key so the APKs stay directly installable
             // for sideloading until a release keystore exists.
             isMinifyEnabled = true
@@ -140,15 +140,15 @@ tasks.matching { it.name.startsWith("preServo") }.configureEach {
 
 dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
-    // Compose UI is Servo-only; carrying it in Lite doubled its APK
+    // Compose UI is Servo-only; carrying it in Mini doubled its APK
     // size. The Compose compiler plugin runs on every variant and
-    // demands a runtime on the classpath, so Lite gets the small
+    // demands a runtime on the classpath, so Mini gets the small
     // runtime artifact only (R8 strips it from the release APK).
-    "liteImplementation"("androidx.compose.runtime:runtime:1.12.0")
+    "miniImplementation"("androidx.compose.runtime:runtime:1.12.0")
     "servoImplementation"("androidx.compose.ui:ui:1.12.0")
-    // Lite renders with the system WebView; the servo flavor must not
-    // carry it, so this stays a lite-only dependency.
-    "liteImplementation"("androidx.webkit:webkit:1.12.1")
+    // Mini renders with the system WebView; the servo flavor must not
+    // carry it, so this stays a mini-only dependency.
+    "miniImplementation"("androidx.webkit:webkit:1.12.1")
     // Servo engine + the Compose surface its embedding API is built on.
     // Versions match Servo v0.9.0's own Android build.
     "servoImplementation"(files(servoAarFile))

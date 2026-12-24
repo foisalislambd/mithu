@@ -1,6 +1,6 @@
 //! Frame state logic shared by both editions.
 //!
-//! The Servo build (`crates/shell`) and Mithu Lite (`app/mithu-lite`)
+//! The Servo build (`crates/shell`) and Mithu Mini (`app/mithu-mini`)
 //! paint the same chrome from [`crate::chrome`]; this module is the
 //! matching shared behaviour behind that paint: omnibox suggestions,
 //! popup-entrance tracking, bookmark persistence, text editing, and
@@ -26,7 +26,7 @@ pub struct PopupSet {
     pub page_info: bool,
     pub bookmark_editor: bool,
     pub group_editor: bool,
-    /// A site-permission prompt (the Servo build; Lite passes false).
+    /// A site-permission prompt (the Servo build; Mini passes false).
     pub permission: bool,
     /// The omnibox suggestion dropdown has rows.
     pub suggestions: bool,

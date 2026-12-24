@@ -1,4 +1,4 @@
-package org.mithu.lite
+package org.mithu.mini
 import android.annotation.SuppressLint
 import android.app.*
 import android.content.*

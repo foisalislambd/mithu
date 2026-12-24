@@ -3,7 +3,7 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
-out="$root/target/ios/MithuLite.app"
+out="$root/target/ios/MithuMini.app"
 rm -rf "$out"
 mkdir -p "$out"
 cp "$root/mobile/ios/Info.plist" "$out/Info.plist"
@@ -14,6 +14,6 @@ xcrun --sdk iphoneos swiftc \
   -framework UIKit \
   -framework WebKit \
   -parse-as-library \
-  -o "$out/MithuLite" \
-  "$root/mobile/ios/MithuLite.swift"
+  -o "$out/MithuMini" \
+  "$root/mobile/ios/MithuMini.swift"
 echo "unsigned ios ok: $out"

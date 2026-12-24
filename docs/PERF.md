@@ -125,7 +125,7 @@ The window thread owns Servo. The GL context cannot be current on two threads, a
 
 The browser frame is still Mithu's pixels. Unpainted pixels (value 0) are uploaded with alpha 0 so the page shows through. The chrome texture is uploaded only when the frame changes.
 
-Earlier pacing, memory-pressure discarding, and the Lite glib loop are still in the tree. Their bench numbers were from the other host and stay in [`perf-data/`](perf-data/) (`after-vs-chromium.json`, `baseline-run1.json`, `tabs10-pressure.json`). The Lite load fix measured on this date is the next section; it is not part of the GPU-composite tables above.
+Earlier pacing, memory-pressure discarding, and the Mini glib loop are still in the tree. Their bench numbers were from the other host and stay in [`perf-data/`](perf-data/) (`after-vs-chromium.json`, `baseline-run1.json`, `tabs10-pressure.json`). The Lite load fix measured on this date is the next section; it is not part of the GPU-composite tables above.
 
 ## Lite page loads under Xvfb (2026-11-24)
 

@@ -4,7 +4,7 @@ name: Release
 # semver is strictly greater than the newest v* tag. Cargo.toml is not part of
 # the gate: each build runs tools/version.py sync first. Equal, lower, or an
 # existing tag skips with success. workflow_dispatch uses the same gate.
-# Builds the Servo browser and Mithu Lite for Linux, macOS, and Windows,
+# Builds the Servo browser and Mithu Mini for Linux, macOS, and Windows,
 # plus the Android APK and the unsigned iOS app bundle.
 
 on:
@@ -118,8 +118,8 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.binary }}
 
-  lite:
-    name: mithu-lite ${{ matrix.artifact }}
+  mini:
+    name: mithu-mini ${{ matrix.artifact }}
     needs: gate
     if: needs.gate.outputs.release == 'true'
     runs-on: ${{ matrix.os }}
@@ -128,21 +128,21 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            artifact: mithu-lite-linux-x64
-            binary: target/release/mithu-lite
+            artifact: mithu-mini-linux-x64
+            binary: target/release/mithu-mini
           # Same macos-15 pin as the full build above (capacity cancels).
           - os: macos-15
-            artifact: mithu-lite-macos
-            binary: target/release/mithu-lite
+            artifact: mithu-mini-macos
+            binary: target/release/mithu-mini
           - os: windows-latest
-            artifact: mithu-lite-windows-x64
-            binary: target/release/mithu-lite.exe
+            artifact: mithu-mini-windows-x64
+            binary: target/release/mithu-mini.exe
     steps:
       - uses: actions/checkout@v7
         with:
           # Cargo resolves every workspace member. mithu-shell path-depends on
           # the Servo package, so the submodule must be on disk even though
-          # this job only compiles mithu-lite.
+          # this job only compiles mithu-mini.
           submodules: true
           fetch-depth: 1
       - uses: dtolnay/rust-toolchain@stable
@@ -156,19 +156,19 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: pwsh -NoProfile -File tools/windows-libclang.ps1
-      - name: Build Mithu Lite
-        run: cargo build -p mithu-lite --release
-      - name: Lite prints its version on the parent console
+      - name: Build Mithu Mini
+        run: cargo build -p mithu-mini --release
+      - name: Mini prints its version on the parent console
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $env:MITHU_NO_DIALOG = "1"
-          $exe = Join-Path (Get-Location) "target\release\mithu-lite.exe"
+          $exe = Join-Path (Get-Location) "target\release\mithu-mini.exe"
           $output = & $exe --version 2>&1 | Out-String
           if ($LASTEXITCODE -ne 0) { Write-Error $output; exit $LASTEXITCODE }
-          if ($output -notmatch "mithu-lite \d+\.\d+\.\d+") {
-            Write-Error "Lite wrote nothing to the parent console: $output"
+          if ($output -notmatch "mithu-mini \d+\.\d+\.\d+") {
+            Write-Error "Mini wrote nothing to the parent console: $output"
             exit 1
           }
       - uses: actions/upload-artifact@v7
@@ -203,29 +203,29 @@ jobs:
           cache-provider: basic
       - name: Build the APK
         working-directory: mobile/android
-        run: gradle assembleLiteRelease assembleServoRelease --no-daemon
+        run: gradle assembleMiniRelease assembleServoRelease --no-daemon
       - name: Name the APK for the release
         run: |
           set -eu
-          lite=$(find mobile/android/app/build/outputs/apk/lite/release -name '*.apk' | head -1)
+          mini=$(find mobile/android/app/build/outputs/apk/mini/release -name '*.apk' | head -1)
           servo=$(find mobile/android/app/build/outputs/apk/servo/release -name '*.apk' | head -1)
-          test -n "$lite" && test -n "$servo"
-          cp "$lite" mithu-lite-android.apk
+          test -n "$mini" && test -n "$servo"
+          cp "$mini" mithu-mini-android.apk
           cp "$servo" mithu-android.apk
-          # The main APK must carry the real Servo engine, and Lite
+          # The main APK must carry the real Servo engine, and Mini
           # must not: fail the release rather than ship a WebView
           # shell under the Servo name again.
           unzip -l mithu-android.apk | grep -q "lib/arm64-v8a/libservoshell.so"
-          if unzip -l mithu-lite-android.apk | grep -q "libservoshell"; then
-            echo "lite APK unexpectedly contains Servo" >&2; exit 1
+          if unzip -l mithu-mini-android.apk | grep -q "libservoshell"; then
+            echo "mini APK unexpectedly contains Servo" >&2; exit 1
           fi
-          ls -l mithu-android.apk mithu-lite-android.apk
+          ls -l mithu-android.apk mithu-mini-android.apk
       - uses: actions/upload-artifact@v7
         with:
           name: mithu-android-apk
           path: |
             mithu-android.apk
-            mithu-lite-android.apk
+            mithu-mini-android.apk
           if-no-files-found: error
 
   ios:
@@ -246,7 +246,7 @@ jobs:
       - name: Zip the app bundle
         run: |
           set -eu
-          ditto -c -k --keepParent target/ios/MithuLite.app mithu-ios-unsigned.zip
+          ditto -c -k --keepParent target/ios/MithuMini.app mithu-ios-unsigned.zip
       - uses: actions/upload-artifact@v7
         with:
           name: mithu-ios-unsigned
@@ -255,8 +255,8 @@ jobs:
 
 
   publish:
-    needs: [gate, full, lite, android, ios]
-    if: needs.gate.outputs.release == 'true' && needs.full.result == 'success' && needs.lite.result == 'success' && needs.android.result == 'success' && needs.ios.result == 'success'
+    needs: [gate, full, mini, android, ios]
+    if: needs.gate.outputs.release == 'true' && needs.full.result == 'success' && needs.mini.result == 'success' && needs.android.result == 'success' && needs.ios.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -285,13 +285,13 @@ jobs:
           cp dist/mithu-linux-x64/mithu release/mithu-linux-x64
           cp dist/mithu-macos/mithu release/mithu-macos
           cp dist/mithu-windows-x64/mithu-windows-x64.zip release/mithu-windows-x64.zip
-          cp dist/mithu-lite-linux-x64/mithu-lite release/mithu-lite-linux-x64
-          cp dist/mithu-lite-macos/mithu-lite release/mithu-lite-macos
-          cp dist/mithu-lite-windows-x64/mithu-lite.exe release/mithu-lite-windows-x64.exe
+          cp dist/mithu-mini-linux-x64/mithu-mini release/mithu-mini-linux-x64
+          cp dist/mithu-mini-macos/mithu-mini release/mithu-mini-macos
+          cp dist/mithu-mini-windows-x64/mithu-mini.exe release/mithu-mini-windows-x64.exe
           cp dist/mithu-android-apk/mithu-android.apk release/mithu-android.apk
-          cp dist/mithu-android-apk/mithu-lite-android.apk release/mithu-lite-android.apk
+          cp dist/mithu-android-apk/mithu-mini-android.apk release/mithu-mini-android.apk
           cp dist/mithu-ios-unsigned/mithu-ios-unsigned.zip release/mithu-ios-unsigned.zip
-          chmod +x release/mithu-linux-x64 release/mithu-macos release/mithu-lite-linux-x64 release/mithu-lite-macos
+          chmod +x release/mithu-linux-x64 release/mithu-macos release/mithu-mini-linux-x64 release/mithu-mini-macos
           (cd release && sha256sum -- * > SHA256SUMS)
           prerelease=()
           case "$VERSION" in

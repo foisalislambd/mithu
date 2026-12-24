@@ -9,7 +9,7 @@ fn main() {
         .find(|line| !line.is_empty() && !line.starts_with('#'))
         .unwrap_or("0.0.0");
     println!("cargo:rustc-env=MITHU_VERSION={version}");
-    embed_icon("assets/brand/mithu-lite.ico");
+    embed_icon("assets/brand/mithu-mini.ico");
 }
 
 fn embed_icon(relative: &str) {

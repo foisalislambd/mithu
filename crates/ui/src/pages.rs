@@ -1,4 +1,4 @@
-//! `mithu://` pages shared by Mithu and Mithu Lite.
+//! `mithu://` pages shared by Mithu and Mithu Mini.
 //!
 //! The documents are generated here so both editions show the same settings,
 //! history, downloads, bookmarks, and new tab. Nothing in the markup names
@@ -335,7 +335,7 @@ thread_local! {
     static EDITION_NAME: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
-/// Which build is showing these pages. "Mithu" or "Mithu Lite".
+/// Which build is showing these pages. "Mithu" or "Mithu Mini".
 pub fn set_edition(name: &str) {
     let name = name.trim();
     if !name.is_empty() {
@@ -1640,7 +1640,7 @@ fn download_card(prefs: &Prefs) -> String {
 
 fn a11y_card(prefs: &Prefs) -> String {
     format!(
-        "<div class=\"card\"><div class=\"row\"><div class=\"grow\">Smooth scrolling<small>The Servo edition animates mouse-wheel notches. Mithu Lite uses the system web view.</small></div>{}</div>
+        "<div class=\"card\"><div class=\"row\"><div class=\"grow\">Smooth scrolling<small>The Servo edition animates mouse-wheel notches. Mithu Mini uses the system web view.</small></div>{}</div>
 <div class=\"row\"><div class=\"grow\">{}<small>Spell checking is not wired in this build.</small></div>{}</div>
 <div class=\"row\"><div class=\"grow\">{}<small>Caret browsing is not wired in this build.</small></div>{}</div>
 <div class=\"row\"><div class=\"grow\">Page text follows the font size in Appearance.</div></div></div>",
@@ -2044,7 +2044,7 @@ fn task_body(_prefs: &Prefs) -> String {
 }
 
 fn inspect_body() -> String {
-    "<h1>Developer tools</h1><div class=\"card\"><div class=\"row\"><div class=\"grow\">Mithu Lite opens the system page inspector.<small>The Servo edition has no remote inspector in this build. Print uses the page's own print dialog when the engine provides one.</small></div></div></div>".into()
+    "<h1>Developer tools</h1><div class=\"card\"><div class=\"row\"><div class=\"grow\">Mithu Mini opens the system page inspector.<small>The Servo edition has no remote inspector in this build. Print uses the page's own print dialog when the engine provides one.</small></div></div></div>".into()
 }
 
 fn bookmark_row(mark: &Bookmark, index: usize, folder_enc: &str) -> String {
@@ -2785,8 +2785,8 @@ mod tests {
         let about = open("mithu://settings/about", &stored, "9.9.9").unwrap();
         assert!(about.html.contains("9.9.9"));
         assert!(about.html.contains("Edition"));
-        set_edition("Mithu Lite");
-        assert!(open("mithu://version", &stored, "9.9.9").unwrap().html.contains("Mithu Lite"));
+        set_edition("Mithu Mini");
+        assert!(open("mithu://version", &stored, "9.9.9").unwrap().html.contains("Mithu Mini"));
     }
 
     #[test]

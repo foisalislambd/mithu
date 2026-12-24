@@ -1,6 +1,6 @@
 # Roadmap
 
-Mithu loads pages with Servo (the Lite edition uses the operating system's web view), and both editions share one frame: tabs, history, find, zoom, and bookmarks. The round notes below are the log of the earlier in-tree engine — URL, HTTP, HTML, CSS, DOM, Boa, layout, and paint written in this repository — which has been removed; they are kept as history, and the Done section's JavaScript item records the switch. Chromium paths refer to the shallow tree described in [ARCHITECTURE.md](ARCHITECTURE.md).
+Mithu loads pages with Servo (the Mini edition uses the operating system's web view), and both editions share one frame: tabs, history, find, zoom, and bookmarks. The round notes below are the log of the earlier in-tree engine — URL, HTTP, HTML, CSS, DOM, Boa, layout, and paint written in this repository — which has been removed; they are kept as history, and the Done section's JavaScript item records the switch. Chromium paths refer to the shallow tree described in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Done
 

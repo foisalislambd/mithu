@@ -3,17 +3,17 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDisplayName</key>
-    <string>Mithu Lite</string>
+    <string>Mithu Mini</string>
     <key>CFBundleIdentifier</key>
-    <string>org.mithu.lite</string>
+    <string>org.mithu.mini</string>
     <key>CFBundleName</key>
-    <string>Mithu Lite</string>
+    <string>Mithu Mini</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.3.14</string>
+    <string>0.3.15</string>
     <key>CFBundleVersion</key>
-    <string>3014</string>
+    <string>3015</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>UILaunchStoryboardName</key>

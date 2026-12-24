@@ -12,7 +12,7 @@ jobs:
         with:
           submodules: true
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install fonts and WebKitGTK for Mithu Lite
+      - name: Install fonts and WebKitGTK for Mithu Mini
         run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core fonts-noto-core libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libxkbcommon-x11-0 libgl1-mesa-dri xvfb
       - uses: Swatinem/rust-cache@v2
       - name: Sync version from VERSION.md
@@ -56,18 +56,18 @@ jobs:
             Write-Error "smoke test wrote nothing to the parent console: $output"
             exit 1
           }
-      - name: Build Mithu Lite and check the parent console
+      - name: Build Mithu Mini and check the parent console
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          cargo build -p mithu-lite --release
+          cargo build -p mithu-mini --release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:MITHU_NO_DIALOG = "1"
-          $exe = Join-Path (Get-Location) "target\release\mithu-lite.exe"
+          $exe = Join-Path (Get-Location) "target\release\mithu-mini.exe"
           $output = & $exe --version 2>&1 | Out-String
           if ($LASTEXITCODE -ne 0) { Write-Error $output; exit $LASTEXITCODE }
-          if ($output -notmatch "mithu-lite \d+\.\d+\.\d+") {
-            Write-Error "Lite wrote nothing to the parent console: $output"
+          if ($output -notmatch "mithu-mini \d+\.\d+\.\d+") {
+            Write-Error "Mini wrote nothing to the parent console: $output"
             exit 1
           }
 

@@ -66,7 +66,7 @@ fn base(fonts: &mithu_text::FontBook) -> State<'_> {
         fonts,
         scale: 1.0,
         dark: false,
-        lite: false,
+        mini: false,
     }
 }
 
@@ -157,10 +157,10 @@ fn main() {
         },
     ));
     scenes.push((
-        "mobile-menu-lite",
+        "mobile-menu-mini",
         State {
             menu_open: true,
-            lite: true,
+            mini: true,
             ..base(&fonts)
         },
     ));
