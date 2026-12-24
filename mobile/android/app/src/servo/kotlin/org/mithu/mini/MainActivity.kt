@@ -1,4 +1,4 @@
-package org.mithu.lite
+package org.mithu.mini
 import android.app.*
 import android.content.*
 import android.graphics.*
@@ -27,7 +27,7 @@ import org.servo.servoview.ServoNavigator
  *
  * Pages are rendered by the real Servo engine (org.servo.servoview from
  * the pinned Servo Android AAR, libservoshell.so), not by the system
- * WebView; that is the Lite flavor's engine. The Servo embedding API
+ * WebView; that is the Mini flavor's engine. The Servo embedding API
  * exposes one surface, so tabs share that surface: switching a tab
  * navigates it to the tab's URL, and back/forward walk Servo's own
  * session history. Private tabs only suppress history recording; Servo
@@ -386,7 +386,7 @@ class MainActivity : AppCompatActivity(), Servo.Client {
    0->{dark=!dark;prefs.edit().putBoolean("dark",dark).apply();recreate()}
    1->toast("DuckDuckGo");2->clearData();3->showAbout()}}}
  private fun showAbout(){
-  val version=try{packageManager.getPackageInfo(packageName,0).versionName}catch(e:Exception){"0.3.14"}
+  val version=try{packageManager.getPackageInfo(packageName,0).versionName}catch(e:Exception){"0.3.15"}
   val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(24),dp(16),dp(24),dp(8));gravity=Gravity.CENTER_HORIZONTAL}
   box.addView(ImageView(this).apply{setImageResource(resources.getIdentifier("ic_launcher","mipmap",packageName))},LinearLayout.LayoutParams(dp(96),dp(96)))
   box.addView(TextView(this).apply{text="Mithu";textSize=24f;gravity=Gravity.CENTER})

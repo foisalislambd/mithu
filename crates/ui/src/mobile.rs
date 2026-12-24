@@ -351,8 +351,8 @@ pub struct State<'a> {
     /// Device pixels per logical pixel.
     pub scale: f32,
     pub dark: bool,
-    /// Mithu Lite: the overflow menu keeps only the essentials.
-    pub lite: bool,
+    /// Mithu Mini: the overflow menu keeps only the essentials.
+    pub mini: bool,
 }
 
 /// The glyph set the mobile frame draws, in the reference's
@@ -440,10 +440,10 @@ pub const MENU_ICON_ROW: [MenuAction; 5] = [
 /// reference build's main menu groups them: tab creation, then
 /// browsing-data entries, then library pages, then page actions,
 /// then browser-level entries, with a divider between groups.
-/// `(action, label, icon)` per row. Lite keeps the essentials (tabs,
+/// `(action, label, icon)` per row. Mini keeps the essentials (tabs,
 /// history, downloads, bookmarks, share, find, settings, help) in
 /// the same relative order and grouping.
-fn menu_groups(lite: bool) -> Vec<Vec<(MenuAction, &'static str, Option<Glyph>)>> {
+fn menu_groups(mini: bool) -> Vec<Vec<(MenuAction, &'static str, Option<Glyph>)>> {
     let mut groups = vec![
         vec![
             (MenuAction::NewTab, "New tab", Some(Glyph::NewTab)),
@@ -514,7 +514,7 @@ fn menu_groups(lite: bool) -> Vec<Vec<(MenuAction, &'static str, Option<Glyph>)>
             (MenuAction::Help, "Help & feedback", Some(Glyph::Help)),
         ],
     ];
-    if lite {
+    if mini {
         for group in &mut groups {
             group.retain(|(action, _, _)| {
                 matches!(
@@ -536,8 +536,8 @@ fn menu_groups(lite: bool) -> Vec<Vec<(MenuAction, &'static str, Option<Glyph>)>
 }
 
 /// The sheet's list rows for an edition, flattened in display order.
-pub fn menu_items(lite: bool) -> Vec<(MenuAction, &'static str, Option<Glyph>)> {
-    menu_groups(lite).into_iter().flatten().collect()
+pub fn menu_items(mini: bool) -> Vec<(MenuAction, &'static str, Option<Glyph>)> {
+    menu_groups(mini).into_iter().flatten().collect()
 }
 
 /// One vertical slot in the sheet below the icon row: a list row (by
@@ -548,10 +548,10 @@ enum MenuSlot {
     Divider,
 }
 
-fn menu_slots(lite: bool) -> Vec<MenuSlot> {
+fn menu_slots(mini: bool) -> Vec<MenuSlot> {
     let mut slots = Vec::new();
     let mut index = 0;
-    for (group_index, group) in menu_groups(lite).iter().enumerate() {
+    for (group_index, group) in menu_groups(mini).iter().enumerate() {
         if group_index > 0 {
             slots.push(MenuSlot::Divider);
         }
@@ -717,8 +717,8 @@ fn clear_button_rect(state: &State<'_>, bar: &Bar) -> Option<Rect> {
 
 /// The sheet's full content height: icon row, every slot, and the
 /// bottom padding.
-fn menu_content_h(lite: bool) -> f32 {
-    let slots: f32 = menu_slots(lite)
+fn menu_content_h(mini: bool) -> f32 {
+    let slots: f32 = menu_slots(mini)
         .iter()
         .map(|slot| match slot {
             MenuSlot::Item(_) => MENU_ROW,
@@ -734,7 +734,7 @@ fn menu_rect(state: &State<'_>) -> Rect {
     // the content height, capped so the sheet never reaches the
     // screen's bottom edge (the list scrolls inside instead).
     let w = (state.width * 0.692).max(0.0);
-    let h = menu_content_h(state.lite).min((state.height - MENU_TOP - 24.0).max(0.0));
+    let h = menu_content_h(state.mini).min((state.height - MENU_TOP - 24.0).max(0.0));
     Rect {
         x: (state.width - state.width * 0.017 - w).max(0.0),
         y: MENU_TOP,
@@ -747,7 +747,7 @@ fn menu_rect(state: &State<'_>) -> Rect {
 /// can move under the sheet's fixed icon row.
 fn menu_max_scroll(state: &State<'_>) -> f32 {
     let sheet = menu_rect(state);
-    (menu_content_h(state.lite) - sheet.h).max(0.0)
+    (menu_content_h(state.mini) - sheet.h).max(0.0)
 }
 
 fn menu_scroll(state: &State<'_>) -> f32 {
@@ -781,7 +781,7 @@ fn menu_circle_center(state: &State<'_>, index: usize) -> (f32, f32) {
 fn menu_slot_rect(state: &State<'_>, slot_index: usize) -> Rect {
     let sheet = menu_rect(state);
     let mut y = sheet.y + MENU_ICON_ROW_H - menu_scroll(state);
-    for (position, slot) in menu_slots(state.lite).iter().enumerate() {
+    for (position, slot) in menu_slots(state.mini).iter().enumerate() {
         let h = match slot {
             MenuSlot::Item(_) => MENU_ROW,
             MenuSlot::Divider => MENU_DIVIDER_H,
@@ -807,7 +807,7 @@ fn menu_slot_rect(state: &State<'_>, slot_index: usize) -> Rect {
 fn menu_row_rect(state: &State<'_>, index: usize) -> Rect {
     let sheet = menu_rect(state);
     let mut y = sheet.y + MENU_ICON_ROW_H - menu_scroll(state);
-    for slot in menu_slots(state.lite) {
+    for slot in menu_slots(state.mini) {
         match slot {
             MenuSlot::Item(item) if item == index => {
                 return Rect {
@@ -2022,7 +2022,7 @@ fn paint_menu(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
     // Group dividers: a hairline at each divider slot's centre,
     // inset 16 DIP from the sheet's edges, as on the reference
     // build.
-    for (slot_index, slot) in menu_slots(state.lite).iter().enumerate() {
+    for (slot_index, slot) in menu_slots(state.mini).iter().enumerate() {
         if matches!(slot, MenuSlot::Divider) {
             let rect = menu_slot_rect(state, slot_index);
             fill_rect(
@@ -2038,7 +2038,7 @@ fn paint_menu(pixels: &mut [u32], width: u32, height: u32, state: &State<'_>) {
         }
     }
 
-    for (index, (action, label, icon)) in menu_items(state.lite).iter().enumerate() {
+    for (index, (action, label, icon)) in menu_items(state.mini).iter().enumerate() {
         let rect = menu_row_rect(state, index);
         if rect.bottom() < sheet.y + MENU_ICON_ROW_H || rect.y > sheet.bottom() {
             continue;
@@ -2804,7 +2804,7 @@ pub fn hit(state: &State<'_>, x: f32, y: f32) -> Hit {
         if y < sheet.y + MENU_ICON_ROW_H {
             return Hit::None;
         }
-        for (index, (action, _, _)) in menu_items(state.lite).iter().enumerate() {
+        for (index, (action, _, _)) in menu_items(state.mini).iter().enumerate() {
             if menu_row_rect(state, index).contains(x, y) {
                 return Hit::MenuAction(*action);
             }
@@ -3414,7 +3414,7 @@ mod tests {
             fonts,
             scale: 1.0,
             dark: false,
-            lite: false,
+            mini: false,
         }
     }
 
@@ -3455,7 +3455,7 @@ mod tests {
     }
 
     #[test]
-    fn menu_geometry_and_lite_filtering() {
+    fn menu_geometry_and_mini_filtering() {
         let fonts = fonts();
         let mut state = sample_state(&fonts);
         state.menu_open = true;
@@ -3488,14 +3488,14 @@ mod tests {
             hit(&state, rect.x + 20.0, rect.y + 26.0),
             Hit::MenuAction(menu_items(false)[last].0)
         );
-        // Lite drops the full-edition-only rows.
-        let lite_labels: Vec<&str> = menu_items(true)
+        // Mini drops the full-edition-only rows.
+        let mini_labels: Vec<&str> = menu_items(true)
             .iter()
             .map(|(_, label, _)| *label)
             .collect();
-        assert!(lite_labels.contains(&"Downloads"));
-        assert!(!lite_labels.contains(&"Desktop site"));
-        assert!(!lite_labels.contains(&"New private tab"));
+        assert!(mini_labels.contains(&"Downloads"));
+        assert!(!mini_labels.contains(&"Desktop site"));
+        assert!(!mini_labels.contains(&"New private tab"));
         assert!(menu_items(true).len() < menu_items(false).len());
     }
 
@@ -3541,16 +3541,16 @@ mod tests {
             MENU_ICON_ROW,
             [Back, Forward, Star, DownloadPage, Reload]
         );
-        let lite: Vec<MenuAction> = menu_items(true).iter().map(|(a, _, _)| *a).collect();
+        let mini: Vec<MenuAction> = menu_items(true).iter().map(|(a, _, _)| *a).collect();
         assert_eq!(
-            lite,
+            mini,
             vec![
                 NewTab, History, Downloads, Bookmarks, Share, Find, Settings, Help,
             ]
         );
         // Four group dividers per edition.
-        for lite in [false, true] {
-            let dividers = menu_slots(lite)
+        for mini in [false, true] {
+            let dividers = menu_slots(mini)
                 .iter()
                 .filter(|slot| matches!(slot, MenuSlot::Divider))
                 .count();

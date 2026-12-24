@@ -1,4 +1,4 @@
-//! Mithu Lite window.
+//! Mithu Mini window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //!
 //! The frame is the v0.5 browser chrome (`browser-ui`, painted by
@@ -51,7 +51,7 @@ fn main() {
         target_os = "openbsd"
     ))]
     ensure_gl_env();
-    mithu_host::init("mithu-lite");
+    mithu_host::init("mithu-mini");
     let config = Config::from_args();
     #[cfg(any(
         target_os = "linux",
@@ -186,7 +186,7 @@ fn ensure_gl_env() {
     command.args(std::env::args_os().skip(1));
     command.env("MITHU_GL_READY", "1");
     if std::env::var_os("GDK_GL").is_none() {
-        // Lite paints with softbuffer, not a GTK GL context.
+        // Mini paints with softbuffer, not a GTK GL context.
         command.env("GDK_GL", "disable");
     }
     if !display_has_glx() {
@@ -200,7 +200,7 @@ fn ensure_gl_env() {
     let code = match command.status() {
         Ok(status) => status.code().unwrap_or(1),
         Err(error) => {
-            eprintln!("mithu-lite: could not apply the display settings: {error}");
+            eprintln!("mithu-mini: could not apply the display settings: {error}");
             1
         }
     };
@@ -217,11 +217,11 @@ fn ensure_gl_env() {
 fn init_gtk() {
     use gtk::prelude::DisplayExtManual;
     if gtk::init().is_err() {
-        eprintln!("mithu-lite: GTK failed to start");
+        eprintln!("mithu-mini: GTK failed to start");
         std::process::exit(1);
     }
     if gtk::gdk::Display::default().is_some_and(|display| display.backend().is_wayland()) {
-        eprintln!("mithu-lite: the frame shares an X11 window with WebKit. Set GDK_BACKEND=x11.");
+        eprintln!("mithu-mini: the frame shares an X11 window with WebKit. Set GDK_BACKEND=x11.");
         std::process::exit(1);
     }
 }
@@ -360,7 +360,7 @@ fn x11_glx_present(stream: &mut std::os::unix::net::UnixStream, cookie: Option<&
 }
 
 fn fail_startup(message: &str) -> ! {
-    eprintln!("mithu-lite: {message}");
+    eprintln!("mithu-mini: {message}");
     std::process::exit(1);
 }
 
@@ -415,12 +415,12 @@ impl Config {
                 continue;
             }
             if arg == "--version" || arg == "-V" {
-                println!("mithu-lite {}", env!("MITHU_VERSION"));
+                println!("mithu-mini {}", env!("MITHU_VERSION"));
                 std::process::exit(0);
             }
             if arg == "--screenshot" {
                 screenshot = Some(PathBuf::from(
-                    args.next().unwrap_or_else(|| "mithu-lite.png".into()),
+                    args.next().unwrap_or_else(|| "mithu-mini.png".into()),
                 ));
                 sized = true;
                 url = args.next();
@@ -554,7 +554,7 @@ struct Model {
 impl Model {
     fn new() -> Self {
         let prefs = mithu_ui::pages::load(&mithu_ui::pages::path());
-        mithu_ui::pages::set_edition("Mithu Lite");
+        mithu_ui::pages::set_edition("Mithu Mini");
         mithu_ui::pages::sync_runtime(&prefs);
         let bookmarks = prefs
             .bookmarks
@@ -772,7 +772,7 @@ impl App {
         let webview = match self.build_webview(&window, id) {
             Ok(webview) => webview,
             Err(error) => {
-                eprintln!("mithu-lite: could not open a webview: {error}");
+                eprintln!("mithu-mini: could not open a webview: {error}");
                 return;
             }
         };
@@ -1085,7 +1085,7 @@ impl App {
             tab.discarded = Some(url.clone());
         }
         if mithu_host::bench_enabled() {
-            eprintln!("mithu-lite: discarded tab {index} ({url}) under {level:?} memory pressure");
+            eprintln!("mithu-mini: discarded tab {index} ({url}) under {level:?} memory pressure");
         }
     }
 
@@ -1135,7 +1135,7 @@ impl App {
             self.apply_bounds();
             if let Some(webview) = self.active_webview() {
                 if let Err(error) = webview.load_url(&webview_load_url(&document.url)) {
-                    eprintln!("mithu-lite: navigation failed: {error}");
+                    eprintln!("mithu-mini: navigation failed: {error}");
                 }
             }
             self.request_redraw();
@@ -1160,7 +1160,7 @@ impl App {
         self.apply_bounds();
         if let Some(webview) = self.active_webview() {
             if let Err(error) = webview.load_url(&spec) {
-                eprintln!("mithu-lite: navigation failed: {error}");
+                eprintln!("mithu-mini: navigation failed: {error}");
             }
             let _ = webview.focus();
         }
@@ -1897,7 +1897,7 @@ impl App {
                     .map(|tab| tab.url.clone())
                     .unwrap_or_default();
                 mithu_ui::clipboard::set_text(&text);
-                eprintln!("mithu-lite: link copied; no other devices are paired");
+                eprintln!("mithu-mini: link copied; no other devices are paired");
             }
             MenuId::TaskManager => self.load_in_active("mithu://tasks"),
             MenuId::NewTabGroup => {
@@ -2078,7 +2078,7 @@ impl App {
                 let mut model = self.model();
                 model.prefs.note_download(url, "", "error");
                 mithu_ui::pages::save(&mithu_ui::pages::path(), &model.prefs);
-                eprintln!("mithu-lite: save failed: {error}");
+                eprintln!("mithu-mini: save failed: {error}");
             }
         }
         self.request_redraw();
@@ -2798,9 +2798,9 @@ impl App {
                 ""
             };
             let caption = if title.is_empty() || title == "New Tab" {
-                format!("{private}Mithu Lite {}", env!("MITHU_VERSION"))
+                format!("{private}Mithu Mini {}", env!("MITHU_VERSION"))
             } else {
-                format!("{private}{title} — Mithu Lite {}", env!("MITHU_VERSION"))
+                format!("{private}{title} — Mithu Mini {}", env!("MITHU_VERSION"))
             };
             if caption != self.caption {
                 window.set_title(&caption);
@@ -2956,7 +2956,7 @@ impl App {
             if capture_root(&path) {
                 println!("screenshot {}", path.display());
             } else {
-                eprintln!("mithu-lite: root capture failed");
+                eprintln!("mithu-mini: root capture failed");
             }
             event_loop.exit();
             return;
@@ -2984,7 +2984,7 @@ impl ApplicationHandler for App {
             return;
         }
         let attributes = Window::default_attributes()
-            .with_title(format!("Mithu Lite {}", env!("MITHU_VERSION")))
+            .with_title(format!("Mithu Mini {}", env!("MITHU_VERSION")))
             .with_window_icon(app_icon())
             .with_decorations(false)
             .with_inner_size(winit::dpi::LogicalSize::new(
@@ -3805,7 +3805,7 @@ fn profile_dir() -> PathBuf {
             std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share"))
         })
         .unwrap_or_else(std::env::temp_dir);
-    let dir = base.join("mithu-lite");
+    let dir = base.join("mithu-mini");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }

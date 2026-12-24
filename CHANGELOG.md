@@ -1,3 +1,7 @@
+## 0.3.15
+
+The WebView edition is renamed from Mithu Lite to Mithu Mini. The desktop binary and release assets are now `mithu-mini` (was `mithu-lite`), the Android flavor is `mini` (was `lite`), and the Android and iOS app id is now `org.mithu.mini` (was `org.mithu.lite`). Because the package id changed, Mithu Mini installs as a new app next to the old Mithu Lite instead of upgrading it in place; uninstall the old Mithu Lite (`org.mithu.lite`) yourself once Mini is installed. Nothing else changes: Mini is the same system-web-view edition, and the Servo edition is untouched.
+
 ## 0.3.14
 
 The Servo edition no longer opens servo.org on launch: the engine now starts on about:blank under the native new-tab page, and engine callbacks from the page underneath cannot overwrite the new-tab tab or address bar. Android releases now ship release APKs instead of debug builds, with R8 and resource shrinking, Compose UI kept out of Lite, and the Servo native library compressed inside the APK. Measured locally: Mithu (Servo) 126.0 MB -> 43.3 MB, Mithu Lite 8.7 MB -> 1.8 MB. The Servo engine itself is unchanged (libservoshell.so is 90 MB uncompressed, extracted on install); the APKs are still debug-signed for direct sideloading until a release keystore exists.

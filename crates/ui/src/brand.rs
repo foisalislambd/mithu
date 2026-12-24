@@ -1,8 +1,8 @@
 //! The official Mithu mark: a cartoon myna perched on a blue globe.
 //!
 //! `mithu-logo.png` and `mithu-mark.png` are the same circular badge, used
-//! on the new-tab page, About, the README, and at icon sizes. Mithu Lite
-//! adds an orange Lite badge on `mithu-mark-lite.png`.
+//! on the new-tab page, About, the README, and at icon sizes. Mithu Mini
+//! adds an orange Mini badge on `mithu-mark-mini.png`.
 
 use std::io::Cursor;
 use std::sync::OnceLock;
@@ -43,9 +43,9 @@ pub fn logo() -> &'static Raster {
     LOGO.get_or_init(|| decode(include_bytes!("../../../assets/brand/png/logo-512.png")))
 }
 
-pub fn window_icon(lite: bool) -> Raster {
-    if lite {
-        decode(include_bytes!("../../../assets/brand/png/mark-lite-128.png"))
+pub fn window_icon(mini: bool) -> Raster {
+    if mini {
+        decode(include_bytes!("../../../assets/brand/png/mark-mini-128.png"))
     } else {
         decode(include_bytes!("../../../assets/brand/png/mark-128.png"))
     }

@@ -1,7 +1,7 @@
 //! Shared logic for the Android and iOS shells.
 //!
-//! Both apps use the same `mithu://` documents as the desktop builds. Lite is
-//! a system web view (`org.mithu.lite`). The Servo edition is a separate
+//! Both apps use the same `mithu://` documents as the desktop builds. Mini is
+//! a system web view (`org.mithu.mini`). The Servo edition is a separate
 //! install id (`org.mithu.servo`) so the two can sit side by side, and its
 //! Android flavor links the real Servo engine. This crate itself does not
 //! link Servo or a web view: the platform projects under `mobile/`
@@ -17,26 +17,26 @@ use mithu_ui::pages::{self, Document, Prefs};
 
 pub mod browser;
 
-pub const LITE_APP_ID: &str = "org.mithu.lite";
+pub const MINI_APP_ID: &str = "org.mithu.mini";
 pub const SERVO_APP_ID: &str = "org.mithu.servo";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edition {
-    Lite,
+    Mini,
     Servo,
 }
 
 impl Edition {
     pub fn app_id(self) -> &'static str {
         match self {
-            Edition::Lite => LITE_APP_ID,
+            Edition::Mini => MINI_APP_ID,
             Edition::Servo => SERVO_APP_ID,
         }
     }
 
     pub fn display_name(self) -> &'static str {
         match self {
-            Edition::Lite => "Mithu Lite",
+            Edition::Mini => "Mithu Mini",
             Edition::Servo => "Mithu",
         }
     }
@@ -141,9 +141,9 @@ mod tests {
 
     #[test]
     fn install_ids_and_the_first_page() {
-        assert_eq!(Edition::Lite.app_id(), "org.mithu.lite");
+        assert_eq!(Edition::Mini.app_id(), "org.mithu.mini");
         assert_eq!(Edition::Servo.app_id(), "org.mithu.servo");
-        let doc = start_document(Edition::Lite, &Prefs::default(), "0.1.5");
+        let doc = start_document(Edition::Mini, &Prefs::default(), "0.1.5");
         assert_eq!(doc.url, "mithu://newtab");
         assert!(doc.html.contains("Mithu"));
         assert!(open("mithu://settings", &Prefs::default(), "0.1.5").is_some());
@@ -153,7 +153,7 @@ mod tests {
         }
         if let Ok(path) = std::env::var("MITHU_MOBILE_ASSET") {
             let dir = std::path::PathBuf::from(path);
-            install_assets(&dir, Edition::Lite, "0.1.7").expect("assets");
+            install_assets(&dir, Edition::Mini, "0.1.7").expect("assets");
             let html = std::fs::read_to_string(dir.join("newtab.html")).expect("html");
             assert!(html.contains("fonts/roboto-regular.woff2"));
             assert!(html.contains("mark.png"));

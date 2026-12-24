@@ -1,4 +1,4 @@
-//! Lite must finish a local page load under a display. The glib loop
+//! Mini must finish a local page load under a display. The glib loop
 //! regression spun on Xvfb and logged `load_ms timeout` instead.
 
 use std::io::{Read, Write};
@@ -14,11 +14,11 @@ fn local_page_and_internal_page_load_within_a_timeout() {
         return;
     }
     let port = serve_local_page();
-    let root = std::env::temp_dir().join(format!("mithu-lite-load-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("mithu-mini-load-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("temp profile");
 
-    let local = run_lite(
+    let local = run_mini(
         &root.join("http"),
         &[
             "--screenshot",
@@ -34,7 +34,7 @@ fn local_page_and_internal_page_load_within_a_timeout() {
     assert!(ms < 15_000, "local page took {ms} ms\n{local}");
     assert!(local.contains("page_url http://127.0.0.1:"));
 
-    let internal = run_lite(
+    let internal = run_mini(
         &root.join("internal"),
         &[
             "--screenshot",
@@ -76,7 +76,7 @@ fn serve_local_page() -> u16 {
     port
 }
 
-fn run_lite(profile: &std::path::Path, args: &[&str]) -> String {
+fn run_mini(profile: &std::path::Path, args: &[&str]) -> String {
     std::fs::create_dir_all(profile).expect("profile");
     // X11 auth lives in the real home. Point HOME at the profile so the
     // page store stays private, and keep the cookie on XAUTHORITY.
@@ -84,7 +84,7 @@ fn run_lite(profile: &std::path::Path, args: &[&str]) -> String {
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
         home.join(".Xauthority").into()
     });
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mithu-lite"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mithu-mini"))
         .args(args)
         .env("GDK_BACKEND", "x11")
         .env("XDG_DATA_HOME", profile)
@@ -93,14 +93,14 @@ fn run_lite(profile: &std::path::Path, args: &[&str]) -> String {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn mithu-lite");
+        .expect("spawn mithu-mini");
     let started = Instant::now();
     let limit = Duration::from_secs(50);
     let status = loop {
         if started.elapsed() > limit {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("mithu-lite did not exit within {}s", limit.as_secs());
+            panic!("mithu-mini did not exit within {}s", limit.as_secs());
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,

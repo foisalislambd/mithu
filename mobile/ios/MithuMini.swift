@@ -17,10 +17,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 }
 
-/// Mithu Lite on iOS: a system web view under a phone toolbar in the
+/// Mithu Mini on iOS: a system web view under a phone toolbar in the
 /// shape of the shared mobile frame (`mithu_ui::mobile`): a top bar
 /// with the address field, a tab-count button, and an overflow menu.
-/// The bundle id is org.mithu.lite. Internal pages are the shared
+/// The bundle id is org.mithu.mini. Internal pages are the shared
 /// generated documents in the app bundle (newtab, history, downloads,
 /// bookmarks, settings), written by the mithu-mobile crate at build
 /// time. This target is built unsigned on the macOS CI runner; it is
@@ -183,7 +183,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, UITextFieldD
     }
 
     @objc private func showMenu() {
-        // The Lite overflow sheet, mirroring mithu_ui::mobile::menu_items(true).
+        // The Mini overflow sheet, mirroring mithu_ui::mobile::menu_items(true).
         let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: "New tab", style: .default) { _ in
             self.openTab(self.bundlePage("newtab"))

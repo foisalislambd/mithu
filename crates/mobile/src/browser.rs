@@ -1,7 +1,7 @@
 //! The mobile shell model: the browser state the phone hosts drive.
 //!
 //! The desktop editions each keep this state in their host (the Servo
-//! shell's `Browser`, Lite's `Model`); the phone shells share one
+//! shell's `Browser`, Mini's `Model`); the phone shells share one
 //! implementation here instead. The model owns tabs and their session
 //! history, the omnibox edit buffer and its suggestions, the overflow
 //! menu and tab-switcher state, bookmarks, and the download records.
@@ -411,7 +411,7 @@ impl Browser {
             fonts,
             scale,
             dark,
-            lite: self.edition == Edition::Lite,
+            mini: self.edition == Edition::Mini,
         }
     }
 
@@ -548,7 +548,7 @@ mod tests {
     use super::*;
 
     fn browser() -> Browser {
-        Browser::new(Edition::Lite)
+        Browser::new(Edition::Mini)
     }
 
     #[test]
@@ -767,15 +767,15 @@ mod tests {
     }
 
     #[test]
-    fn view_marks_lite_and_secure_state() {
+    fn view_marks_mini_and_secure_state() {
         let fonts = FontBook::bundled();
         let mut b = browser();
         b.navigate("http://neverssl.com/");
         let view = b.view(&fonts, 390.0, 844.0, 1.0, false);
-        assert!(view.lite);
+        assert!(view.mini);
         assert!(view.secure == Secure::Http);
         assert_eq!(view.tabs.len(), 1);
         let full = Browser::new(Edition::Servo);
-        assert!(!full.view(&fonts, 390.0, 844.0, 1.0, true).lite);
+        assert!(!full.view(&fonts, 390.0, 844.0, 1.0, true).mini);
     }
 }

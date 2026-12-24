@@ -1,6 +1,6 @@
 # Engine seams
 
-Mithu ships two page engines today: Servo (`app/mithu`, through `crates/shell`) and the OS webview (`app/mithu-lite`, through `wry`). Our own engines (Lintel, Reed, Eave and the rest) are meant to replace parts of those later. This page lists where an engine plugs in, so a replacement only has to satisfy these seams and keeps everything around them, including the performance work in [PERF.md](PERF.md).
+Mithu ships two page engines today: Servo (`app/mithu`, through `crates/shell`) and the OS webview (`app/mithu-mini`, through `wry`). Our own engines (Lintel, Reed, Eave and the rest) are meant to replace parts of those later. This page lists where an engine plugs in, so a replacement only has to satisfy these seams and keeps everything around them, including the performance work in [PERF.md](PERF.md).
 
 ## What is engine-agnostic already
 
@@ -18,11 +18,11 @@ Mithu ships two page engines today: Servo (`app/mithu`, through `crates/shell`) 
 ### 1. Page host (one per tab)
 
 Servo: `crates/shell/src/lib.rs`, `struct Tab { webview: servo::WebView, context: Rc<dyn RenderingContext>, .. }`. Every tab in a window shares one context: an offscreen framebuffer of the window GL context when compositing, otherwise one OSMesa `SoftwareRenderingContext`.
-Lite: `app/mithu-lite/src/main.rs`, `struct Tab { id, webview: wry::WebView }`.
+Mini: `app/mithu-mini/src/main.rs`, `struct Tab { id, webview: wry::WebView }`.
 
 A replacement engine provides, per tab:
 
-| Operation | Servo call today | Lite call today |
+| Operation | Servo call today | Mini call today |
 | --- | --- | --- |
 | Load a URL | `WebView::load(url)` | `WebView::load_url` |
 | Back / forward / reload / stop | `go_back`, `go_forward`, `reload` | `go_back`, `go_forward`, `reload`; Stop runs `window.stop()` in the page |
@@ -36,7 +36,7 @@ A replacement engine provides, per tab:
 
 ### 2. Event-loop wake
 
-The engine must wake the UI loop when it has work instead of being polled. Servo does this through `EventLoopWaker` (`ServoWake` in `crates/shell`), which pokes `EngineWake`. The winit thread runs Servo: the GL context is thread-affine, so the page and the window have to be painted on the same thread. `EngineWake` posts a winit user event when Servo has work. Lite's WebKitGTK sources are glib sources, and `run_with_glib` blocks in one glib poll that also watches winit's fd. A new engine either exposes an fd/glib source or calls a waker; it should never require a fixed-rate poll.
+The engine must wake the UI loop when it has work instead of being polled. Servo does this through `EventLoopWaker` (`ServoWake` in `crates/shell`), which pokes `EngineWake`. The winit thread runs Servo: the GL context is thread-affine, so the page and the window have to be painted on the same thread. `EngineWake` posts a winit user event when Servo has work. Mini's WebKitGTK sources are glib sources, and `run_with_glib` blocks in one glib poll that also watches winit's fd. A new engine either exposes an fd/glib source or calls a waker; it should never require a fixed-rate poll.
 
 ### 3. Frame hand-off
 

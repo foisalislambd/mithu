@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Mithu Mini
+Comment=Mithu Mini browser
+Exec=mithu-mini
+Icon=org.mithu.mini
+Terminal=false
+Categories=Network;WebBrowser;
+StartupWMClass=mithu-mini
