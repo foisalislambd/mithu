@@ -203,12 +203,12 @@ jobs:
           cache-provider: basic
       - name: Build the APK
         working-directory: mobile/android
-        run: gradle assembleLiteDebug assembleServoDebug --no-daemon
+        run: gradle assembleLiteRelease assembleServoRelease --no-daemon
       - name: Name the APK for the release
         run: |
           set -eu
-          lite=$(find mobile/android/app/build/outputs/apk/lite -name '*.apk' | head -1)
-          servo=$(find mobile/android/app/build/outputs/apk/servo -name '*.apk' | head -1)
+          lite=$(find mobile/android/app/build/outputs/apk/lite/release -name '*.apk' | head -1)
+          servo=$(find mobile/android/app/build/outputs/apk/servo/release -name '*.apk' | head -1)
           test -n "$lite" && test -n "$servo"
           cp "$lite" mithu-lite-android.apk
           cp "$servo" mithu-android.apk

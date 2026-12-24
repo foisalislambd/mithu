@@ -66,8 +66,8 @@ android {
         applicationId = "org.mithu.lite"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3013
-        versionName = "0.3.13"
+        versionCode = 3014
+        versionName = "0.3.14"
     }
 
     flavorDimensions += "engine"
@@ -95,7 +95,24 @@ android {
     }
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // Release APKs (not debug builds) ship in GitHub releases:
+            // R8 + resource shrinking keep Lite small again. Signed
+            // with the debug key so the APKs stay directly installable
+            // for sideloading until a release keystore exists.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+    packaging {
+        jniLibs {
+            // Compress libservoshell.so inside the APK (extracted on
+            // install): 90 MB stored -> ~38 MB download.
+            useLegacyPackaging = true
         }
     }
     compileOptions {
@@ -123,9 +140,12 @@ tasks.matching { it.name.startsWith("preServo") }.configureEach {
 
 dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
-    // The Compose compiler plugin runs on every variant; Lite needs the
-    // runtime on its classpath even though only Servo uses Compose.
-    implementation("androidx.compose.ui:ui:1.12.0")
+    // Compose UI is Servo-only; carrying it in Lite doubled its APK
+    // size. The Compose compiler plugin runs on every variant and
+    // demands a runtime on the classpath, so Lite gets the small
+    // runtime artifact only (R8 strips it from the release APK).
+    "liteImplementation"("androidx.compose.runtime:runtime:1.12.0")
+    "servoImplementation"("androidx.compose.ui:ui:1.12.0")
     // Lite renders with the system WebView; the servo flavor must not
     // carry it, so this stays a lite-only dependency.
     "liteImplementation"("androidx.webkit:webkit:1.12.1")
