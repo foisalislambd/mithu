@@ -68,15 +68,19 @@ class MainActivity : AppCompatActivity(), Servo.Client {
   val servoView=ComposeView(this)
   servoView.setContent{
    Servo(experimentalModeEnabled=false,args=intent?.getStringExtra("servoargs"),
-    initialUrl=incoming,logStr=intent?.getStringExtra("servolog"),
+    initialUrl=incoming?:"about:blank",logStr=intent?.getStringExtra("servolog"),
     onLoadingStateChange={state->runOnUiThread{
      progress.visibility=if(state==LoadingState.Loading)View.VISIBLE else View.GONE
      if(state==LoadingState.Finished)recordHistory(); refresh()}},
     onTitleChange={title->runOnUiThread{
-     tabs.getOrNull(current)?.let{it.title=title}; refresh()}},
+     tabs.getOrNull(current)?.let{if(it.url!="mithu://newtab")it.title=title}; refresh()}},
     onUrlChange={url->runOnUiThread{
-     tabs.getOrNull(current)?.let{it.url=url}
-     if(!address.hasFocus())address.setText(display(url)); refresh()}},
+     // The native new-tab page overlays the surface; engine callbacks
+     // for the page underneath must not overwrite its tab or address.
+     val t=tabs.getOrNull(current)
+     if(t!=null&&t.url!="mithu://newtab"){t.url=url
+      if(!address.hasFocus())address.setText(display(url))}
+     refresh()}},
     client=this,navigator=navigator,modifier=Modifier.fillMaxSize())}
   pages.addView(servoView,FrameLayout.LayoutParams(-1,-1))
   newTabPage=ScrollView(this); pages.addView(newTabPage,FrameLayout.LayoutParams(-1,-1))
@@ -382,7 +386,7 @@ class MainActivity : AppCompatActivity(), Servo.Client {
    0->{dark=!dark;prefs.edit().putBoolean("dark",dark).apply();recreate()}
    1->toast("DuckDuckGo");2->clearData();3->showAbout()}}}
  private fun showAbout(){
-  val version=try{packageManager.getPackageInfo(packageName,0).versionName}catch(e:Exception){"0.3.13"}
+  val version=try{packageManager.getPackageInfo(packageName,0).versionName}catch(e:Exception){"0.3.14"}
   val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(24),dp(16),dp(24),dp(8));gravity=Gravity.CENTER_HORIZONTAL}
   box.addView(ImageView(this).apply{setImageResource(resources.getIdentifier("ic_launcher","mipmap",packageName))},LinearLayout.LayoutParams(dp(96),dp(96)))
   box.addView(TextView(this).apply{text="Mithu";textSize=24f;gravity=Gravity.CENTER})

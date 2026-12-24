@@ -1,3 +1,7 @@
+## 0.3.14
+
+The Servo edition no longer opens servo.org on launch: the engine now starts on about:blank under the native new-tab page, and engine callbacks from the page underneath cannot overwrite the new-tab tab or address bar. Android releases now ship release APKs instead of debug builds, with R8 and resource shrinking, Compose UI kept out of Lite, and the Servo native library compressed inside the APK. Measured locally: Mithu (Servo) 126.0 MB -> 43.3 MB, Mithu Lite 8.7 MB -> 1.8 MB. The Servo engine itself is unchanged (libservoshell.so is 90 MB uncompressed, extracted on install); the APKs are still debug-signed for direct sideloading until a release keystore exists.
+
 ## 0.3.13
 
 The main Android app is now really Servo. The `servo` flavor links the official Servo Android library (v0.9.0 AAR, `libservoshell.so`, downloaded at build time and SHA-256 verified) and renders pages with the Servo engine under the same v0.5 chrome, with a native new-tab page, the Chrome-style tab grid, history, bookmarks, share and dark mode. It no longer uses the system WebView; that remains Mithu Lite. The release workflow now fails if the main APK does not contain `libservoshell.so`. Honest limits: Servo's embedding API exposes one surface, so tabs share it, tab cards show the address instead of a page thumbnail, and private tabs only suppress history recording; find-in-page, text zoom, desktop site, downloads, file upload and per-site permission prompts are not available in the Servo edition yet, and it needs Android 10+ on arm64.
